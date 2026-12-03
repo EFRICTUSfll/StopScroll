@@ -395,10 +395,15 @@ fun CountUpText(
     )
 }
 
-/** Anneau de compte à rebours (5 s). */
+/** Anneau de compte à rebours. */
 @Composable
-fun CountdownRing(progress: () -> Float, modifier: Modifier = Modifier, diameter: Dp = 84.dp) {
-    val secs = ceil((1f - progress()) * 5f).toInt().coerceIn(0, 5)
+fun CountdownRing(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    diameter: Dp = 84.dp,
+    totalSeconds: Int = 5
+) {
+    val secs = ceil((1f - progress()) * totalSeconds).toInt().coerceIn(0, totalSeconds)
     Box(modifier.size(diameter), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val stroke = 7.dp.toPx()

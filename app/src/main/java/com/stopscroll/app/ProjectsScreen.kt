@@ -117,7 +117,7 @@ fun ProjectsScreen() {
             Text("Aperçu de ta prochaine notification", fontSize = 13.sp, color = TextSoft)
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.Top) {
-                GlassCircle(40.dp, intensity = 1.4f) { Text("🚀", fontSize = 18.sp) }
+                StopScrollLogo(logoSize = 40.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Row {

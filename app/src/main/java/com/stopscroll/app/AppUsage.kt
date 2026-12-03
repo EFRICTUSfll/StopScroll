@@ -16,7 +16,8 @@ data class AppUsage(val pkg: String, val label: String, val millis: Long, val ic
 data class UsageSnapshot(
     val top: List<AppUsage>,
     val totalMillis: Long,
-    val perPackage: Map<String, Long>
+    val perPackage: Map<String, Long>,
+    val unlocks: Int = 0
 )
 
 fun formatDuration(ms: Long): String {
@@ -34,7 +35,7 @@ object AppUsageProvider {
     private val iconCache = ConcurrentHashMap<String, ImageBitmap>()
     private val labelCache = ConcurrentHashMap<String, String>()
 
-    private class Scan(val totals: Map<String, Long>, val foreground: String?, val events: Int)
+    private class Scan(val totals: Map<String, Long>, val foreground: String?, val events: Int, val unlocks: Int)
 
     fun startOfDay(): Long {
         val c = Calendar.getInstance()
@@ -57,6 +58,7 @@ object AppUsageProvider {
         var cur: String? = null
         var curStart = 0L
         var count = 0
+        var unlocks = 0
 
         fun close(at: Long) {
             val c = cur
@@ -82,6 +84,7 @@ object AppUsageProvider {
                     if (cur == pkg) close(e.timeStamp)
                 }
                 UsageEvents.Event.SCREEN_NON_INTERACTIVE -> close(e.timeStamp)
+                UsageEvents.Event.KEYGUARD_HIDDEN -> unlocks++
             }
         }
 
@@ -89,7 +92,41 @@ object AppUsageProvider {
         if (fg != null) {
             totals[fg] = (totals[fg] ?: 0L) + (to - curStart).coerceAtLeast(0L)
         }
-        return Scan(totals, fg, count)
+        return Scan(totals, fg, count, unlocks)
+    }
+
+
+    /** Temps d'écran total d'un jour donné (mêmes filtres que l'affichage « en direct »). */
+    fun totalFor(ctx: Context, date: java.time.LocalDate): Long {
+        val zone = java.time.ZoneId.systemDefault()
+        val from = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val to = minOf(end, System.currentTimeMillis())
+        if (to <= from) return 0L
+        val per = scan(ctx, from, to).totals
+        val pm = ctx.packageManager
+        val launcher = homePackage(ctx)
+        return per.entries
+            .filter {
+                it.value >= 1000 &&
+                    it.key != ctx.packageName &&
+                    it.key != launcher &&
+                    pm.getLaunchIntentForPackage(it.key) != null
+            }
+            .sumOf { it.value }
+    }
+
+    /** Toutes les apps lançables installées (pour choisir quoi bloquer). */
+    fun installedApps(ctx: Context): List<AppUsage> {
+        val pm = ctx.packageManager
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val launcher = homePackage(ctx)
+        return pm.queryIntentActivities(i, 0)
+            .map { it.activityInfo.packageName }
+            .distinct()
+            .filter { it != launcher && !BlockCatalog.isProtected(it, ctx) }
+            .map { AppUsage(it, labelOf(ctx, it), 0L, iconOf(ctx, it)) }
+            .sortedBy { it.label.lowercase() }
     }
 
     /** App actuellement au premier plan (null si écran éteint ou inconnu). */
@@ -103,7 +140,8 @@ object AppUsageProvider {
     /** Top des apps les plus utilisées aujourd'hui. */
     fun snapshot(ctx: Context, topN: Int = 5): UsageSnapshot {
         val now = System.currentTimeMillis()
-        val per = scan(ctx, startOfDay(), now).totals
+        val sc = scan(ctx, startOfDay(), now)
+        val per = sc.totals
         val pm = ctx.packageManager
         val launcher = homePackage(ctx)
 
@@ -119,17 +157,17 @@ object AppUsageProvider {
         val top = entries.take(topN).map {
             AppUsage(it.key, labelOf(ctx, it.key), it.value, iconOf(ctx, it.key))
         }
-        return UsageSnapshot(top, entries.sumOf { it.value }, per)
+        return UsageSnapshot(top, entries.sumOf { it.value }, per, sc.unlocks)
     }
 
-    private fun homePackage(ctx: Context): String? {
+    fun homePackage(ctx: Context): String? {
         val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
         return ctx.packageManager
             .resolveActivity(i, PackageManager.MATCH_DEFAULT_ONLY)
             ?.activityInfo?.packageName
     }
 
-    private fun labelOf(ctx: Context, pkg: String): String =
+    fun labelOf(ctx: Context, pkg: String): String =
         labelCache.getOrPut(pkg) {
             try {
                 val pm = ctx.packageManager
@@ -139,7 +177,7 @@ object AppUsageProvider {
             }
         }
 
-    private fun iconOf(ctx: Context, pkg: String): ImageBitmap? {
+    fun iconOf(ctx: Context, pkg: String): ImageBitmap? {
         iconCache[pkg]?.let { return it }
         return try {
             val bmp = ctx.packageManager.getApplicationIcon(pkg).toBitmap(96, 96).asImageBitmap()

@@ -1,45 +1,53 @@
 package com.stopscroll.app
 
 import android.accessibilityservice.AccessibilityService
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
-import androidx.core.app.NotificationCompat
 
 class BlockerService : AccessibilityService() {
 
     companion object {
-        const val CHANNEL_ID = "stopscroll_channel"
-
-        // Mode focus : délai minimum entre deux notifications (le blocage reste immédiat)
+        // Délai minimum entre deux notifications (le blocage reste immédiat)
         const val NOTIF_COOLDOWN_MS = 30_000L
 
-        // true = bloque aussi Snap Spotlight (mode focus)
-        const val BLOCK_SNAP_SPOTLIGHT = false
-
-        // Mode conscient : rappels après 5 min puis 25 min sur TikTok
+        // Mode conscient : rappels après 5 min puis 25 min sur une app entièrement ciblée
         const val CONSCIOUS_FIRST_MS = 5 * 60_000L
         const val CONSCIOUS_SECOND_MS = 25 * 60_000L
         const val CONSCIOUS_CHECK_MS = 10_000L      // fréquence de vérification
         const val SESSION_GRACE_MS = 2 * 60_000L    // pause tolérée avant de remettre à zéro
 
-        val TIKTOK_PACKAGES = setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
         const val INSTAGRAM = "com.instagram.android"
         const val SNAPCHAT = "com.snapchat.android"
+        const val YOUTUBE = "com.google.android.youtube"
+        const val FACEBOOK = "com.facebook.katana"
     }
 
     private var lastBlockTime = 0L
     private var lastNotifTime = 0L
     private var lastDiagTime = 0L
+    private var lastScanTime = 0L
 
-    // Suivi de session TikTok (mode conscient)
+    // Configuration lue dans les réglages (rafraîchie toutes les 3 s)
+    private var cfg: BlockConfig? = null
+    private var cfgAt = 0L
+
+    private fun config(): BlockConfig {
+        val now = System.currentTimeMillis()
+        val c = cfg
+        if (c != null && now - cfgAt < 3000) return c
+        val fresh = BlockCatalog.load(this)
+        cfg = fresh
+        cfgAt = now
+        return fresh
+    }
+
+    // Suivi de session (mode conscient)
     private val handler = Handler(Looper.getMainLooper())
-    private var tiktokStart = 0L
-    private var tiktokLastSeen = 0L
+    private var sessionPkg: String? = null
+    private var sessionStart = 0L
+    private var sessionLastSeen = 0L
     private var sent5 = false
     private var sent25 = false
 
@@ -47,6 +55,7 @@ class BlockerService : AccessibilityService() {
         override fun run() {
             try {
                 checkConscious()
+                ReportScheduler.sendIfDue(this@BlockerService)
             } catch (e: Exception) {
                 // on ne plante jamais le service
             }
@@ -55,10 +64,8 @@ class BlockerService : AccessibilityService() {
     }
 
     override fun onServiceConnected() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Motivation", NotificationManager.IMPORTANCE_HIGH)
-        )
+        Notifier.ensureChannels(this)
+        ReportScheduler.schedule(this)
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
@@ -71,8 +78,9 @@ class BlockerService : AccessibilityService() {
     // ---------------- Mode conscient ----------------
 
     private fun resetSession() {
-        tiktokStart = 0L
-        tiktokLastSeen = 0L
+        sessionPkg = null
+        sessionStart = 0L
+        sessionLastSeen = 0L
         sent5 = false
         sent25 = false
     }
@@ -86,26 +94,28 @@ class BlockerService : AccessibilityService() {
 
         val now = System.currentTimeMillis()
         val fg = AppUsageProvider.currentForeground(this)
+        val targets = config().fullPackages
 
-        if (fg != null && fg in TIKTOK_PACKAGES) {
-            if (tiktokStart == 0L) {
-                tiktokStart = now
-                sent5 = false
-                sent25 = false
+        if (fg != null && fg in targets) {
+            if (fg != sessionPkg) {
+                resetSession()
+                sessionPkg = fg
+                sessionStart = now
             }
-            tiktokLastSeen = now
-            val elapsed = now - tiktokStart
+            sessionLastSeen = now
+            val elapsed = now - sessionStart
             val minutes = (elapsed / 60_000L).toInt()
+            val label = AppUsageProvider.labelOf(this, fg)
 
             if (!sent5 && elapsed >= CONSCIOUS_FIRST_MS) {
                 sent5 = true
-                notify(Messages.conscious(this, minutes), 2)
+                Notifier.send(this, Notifier.ID_CONSCIOUS, Messages.conscious(this, minutes, label))
             }
             if (!sent25 && elapsed >= CONSCIOUS_SECOND_MS) {
                 sent25 = true
-                notify(Messages.conscious(this, minutes), 2)
+                Notifier.send(this, Notifier.ID_CONSCIOUS, Messages.conscious(this, minutes, label))
             }
-        } else if (tiktokStart != 0L && now - tiktokLastSeen > SESSION_GRACE_MS) {
+        } else if (sessionPkg != null && now - sessionLastSeen > SESSION_GRACE_MS) {
             resetSession()
         }
     }
@@ -114,13 +124,17 @@ class BlockerService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
-        if (Store.getMode(this) == Modes.CONSCIOUS) return   // aucun blocage en mode conscient
-        if (Store.isUnlocked(this)) return                   // déblocage d'urgence actif
+        val c = config()
+        if (pkg !in c.watched) return                         // app non choisie : on ignore
+        if (Store.getMode(this) == Modes.CONSCIOUS) return    // aucun blocage en mode conscient
+        if (Store.isUnlocked(this)) return                    // pause active
 
         when {
-            pkg in TIKTOK_PACKAGES -> block(goHome = true)
-            pkg == INSTAGRAM -> handleInstagram(event)
-            pkg == SNAPCHAT && BLOCK_SNAP_SPOTLIGHT -> handleSnap()
+            pkg in c.fullPackages -> block(goHome = true)
+            pkg == INSTAGRAM && c.instagram -> handleInstagram(event)
+            pkg == SNAPCHAT && c.snapSpotlight -> handleSnap()
+            pkg == YOUTUBE && c.youtubeShorts -> handleYoutube()
+            pkg == FACEBOOK && c.facebookReels -> handleFacebook()
         }
     }
 
@@ -144,8 +158,31 @@ class BlockerService : AccessibilityService() {
 
     private fun handleSnap() {
         val root = rootInActiveWindow ?: return
+        if (Store.diagEnabled(this)) recordDiag(root)
         val spotlight = root.findAccessibilityNodeInfosByText("Spotlight").any { it.isSelected }
         if (spotlight) block(goHome = false)
+    }
+
+    private fun handleYoutube() {
+        if (!shouldScan()) return
+        val root = rootInActiveWindow ?: return
+        if (Store.diagEnabled(this)) recordDiag(root)
+        if (root.isShortsSurface()) block(goHome = false)
+    }
+
+    private fun handleFacebook() {
+        if (!shouldScan()) return
+        val root = rootInActiveWindow ?: return
+        if (Store.diagEnabled(this)) recordDiag(root)
+        if (root.isFacebookReelsTab()) block(goHome = false)
+    }
+
+    /** Évite de parcourir l'écran à chaque micro-événement (batterie). */
+    private fun shouldScan(): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastScanTime < 400) return false
+        lastScanTime = now
+        return true
     }
 
     private fun block(goHome: Boolean) {
@@ -158,21 +195,8 @@ class BlockerService : AccessibilityService() {
 
         if (now - lastNotifTime >= NOTIF_COOLDOWN_MS) {
             lastNotifTime = now
-            notify(Messages.build(this), 1)
+            Notifier.send(this, Notifier.ID_BLOCK, Messages.build(this))
         }
-    }
-
-    private fun notify(text: String, id: Int) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val n = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_dialog_info)
-            .setContentTitle("StopScroll")
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .setOnlyAlertOnce(true)
-            .build()
-        nm.notify(id, n)
     }
 
     // ---------------- Détection ----------------
@@ -185,6 +209,34 @@ class BlockerService : AccessibilityService() {
         for (i in 0 until childCount) {
             val child = getChild(i) ?: continue
             if (child.isReelsTabSelected(depth + 1)) return true
+        }
+        return false
+    }
+
+    /** YouTube : lecteur Shorts visible ou onglet Shorts sélectionné. */
+    private fun AccessibilityNodeInfo.isShortsSurface(depth: Int = 0): Boolean {
+        if (depth > 25) return false
+        val id = viewIdResourceName ?: ""
+        if (isVisibleToUser && (id.endsWith("reel_recycler") || id.endsWith("reel_player_page_container"))) {
+            return true
+        }
+        val desc = contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        if (isSelected && desc == "shorts") return true
+        for (i in 0 until childCount) {
+            val child = getChild(i) ?: continue
+            if (child.isShortsSurface(depth + 1)) return true
+        }
+        return false
+    }
+
+    /** Facebook : onglet Reels sélectionné. */
+    private fun AccessibilityNodeInfo.isFacebookReelsTab(depth: Int = 0): Boolean {
+        if (depth > 25) return false
+        val desc = contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        if (isSelected && desc.startsWith("reels")) return true
+        for (i in 0 until childCount) {
+            val child = getChild(i) ?: continue
+            if (child.isFacebookReelsTab(depth + 1)) return true
         }
         return false
     }
@@ -204,7 +256,7 @@ class BlockerService : AccessibilityService() {
     private fun collectDiag(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
         if (depth > 25 || out.size >= 120) return
         val id = node.viewIdResourceName
-        if (id != null && listOf("tab", "clips", "direct", "viewer", "feed").any { id.contains(it) }) {
+        if (id != null && listOf("tab", "clips", "direct", "viewer", "feed", "reel", "short").any { id.contains(it) }) {
             val line = "${id.substringAfter(":id/")} sel=${node.isSelected} desc=${node.contentDescription}"
             if (line !in out) out.add(line)
         }

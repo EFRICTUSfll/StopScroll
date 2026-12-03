@@ -1,8 +1,13 @@
 # StopScroll
 
-App Android qui bloque Reels (Instagram) et TikTok, laisse passer un reel reçu en DM
-(blocage dès que tu scrolles), affiche ton temps d'écran projeté sur 1 an / 20 ans,
-et t'envoie une notif motivante à chaque blocage.
+App Android qui réduit les distractions (scroll infini) tout en laissant passer les messages.
+
+- **Blocage au choix** (onglet Blocage) : Instagram (Reels), TikTok, Snapchat (Spotlight),
+  YouTube (Shorts), Facebook (Reels), X, Reddit, Pinterest, + n'importe quelle app installée.
+- **Mode focus** (blocage) ou **mode conscient** (rappels à 5 puis 25 min).
+- **Pause** de 10 s de respiration pour suspendre le blocage 10 min (sans pub).
+- **Bilan du soir** : ta moyenne par jour, % vs semaine dernière, série sous ton objectif.
+- Temps d'écran en direct, déverrouillages, projections 1 an / 20 ans, projets dans les notifs.
 
 ## Obtenir l'APK
 1. Envoie ce projet sur GitHub (nouveau dépôt).

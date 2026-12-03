@@ -60,13 +60,12 @@ fun OnboardingScreen(onDone: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        GlassCircle(
-            diameter = 96.dp,
+        StopScrollLogo(
+            logoSize = 104.dp,
             modifier = Modifier
                 .graphicsLayer { translationY = y.value * density }
-                .staggerIn(0),
-            intensity = 1.4f
-        ) { Text("🚀", fontSize = 40.sp) }
+                .staggerIn(0)
+        )
 
         Text(
             "StopScroll",
@@ -133,7 +132,7 @@ fun ModeScreen(onDone: () -> Unit) {
         ModeOption(
             emoji = "🎯",
             title = "Mode focus",
-            description = "Reels et TikTok bloqués. Les messages Instagram restent libres.",
+            description = "Les apps que tu choisis sont bloquées. Les messages restent libres.",
             selected = selected == Modes.FOCUS,
             onClick = { selected = Modes.FOCUS },
             modifier = Modifier.staggerIn(2)
@@ -141,7 +140,7 @@ fun ModeScreen(onDone: () -> Unit) {
         ModeOption(
             emoji = "🧘",
             title = "Mode conscient",
-            description = "Aucune limite. Un rappel après 5 min sur TikTok, puis à 25 min.",
+            description = "Aucun blocage. Un rappel après 5 min sur tes apps ciblées, puis à 25 min.",
             selected = selected == Modes.CONSCIOUS,
             onClick = { selected = Modes.CONSCIOUS },
             modifier = Modifier.staggerIn(3)

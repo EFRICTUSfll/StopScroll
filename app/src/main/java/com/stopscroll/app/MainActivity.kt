@@ -40,6 +40,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
+        Notifier.ensureChannels(this)
+        ReportScheduler.schedule(this)
         if (Build.VERSION.SDK_INT >= 33) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
@@ -88,7 +90,8 @@ fun MainApp(refreshKey: Int) {
         ) { t ->
             when (t) {
                 0 -> HomeScreen(refreshKey)
-                1 -> ProjectsScreen()
+                1 -> BlockScreen()
+                2 -> ProjectsScreen()
                 else -> SettingsScreen()
             }
         }
@@ -106,7 +109,7 @@ fun MainApp(refreshKey: Int) {
 /** Barre d'onglets flottante en verre, avec une pastille qui glisse. */
 @Composable
 fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val items = listOf("🏠" to "Accueil", "🎯" to "Projets", "⚙️" to "Réglages")
+    val items = listOf("🏠" to "Accueil", "🛡️" to "Blocage", "🎯" to "Projets", "⚙️" to "Réglages")
     val pos = animateFloatAsState(
         targetValue = selected.toFloat(),
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),

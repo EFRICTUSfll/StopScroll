@@ -24,6 +24,9 @@ fun SettingsScreen() {
     var diagOn by remember { mutableStateOf(Store.diagEnabled(ctx)) }
     var diagLines by remember { mutableStateOf(Store.getDiag(ctx).lines().count { it.isNotBlank() }) }
     var copied by remember { mutableStateOf(false) }
+    var goal by remember { mutableStateOf(Store.goalMinutes(ctx)) }
+    var hour by remember { mutableStateOf(Store.reportHour(ctx)) }
+    var tested by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -54,7 +57,7 @@ fun SettingsScreen() {
             ModeOption(
                 emoji = "🎯",
                 title = "Mode focus",
-                description = "Reels et TikTok bloqués. Messages Instagram libres.",
+                description = "Les apps choisies sont bloquées. Les messages restent libres.",
                 selected = mode == Modes.FOCUS,
                 onClick = {
                     mode = Modes.FOCUS
@@ -64,7 +67,7 @@ fun SettingsScreen() {
             ModeOption(
                 emoji = "🧘",
                 title = "Mode conscient",
-                description = "Aucune limite. Rappel après 5 min sur TikTok, puis à 25 min.",
+                description = "Aucun blocage. Rappel après 5 min sur tes apps ciblées, puis à 25 min.",
                 selected = mode == Modes.CONSCIOUS,
                 onClick = {
                     mode = Modes.CONSCIOUS
@@ -87,12 +90,63 @@ fun SettingsScreen() {
         }
 
         GlassCard(Modifier.fillMaxWidth().staggerIn(3)) {
+            Text("Objectif quotidien", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Chaque jour sous cet objectif prolonge ta série 🔥",
+                fontSize = 12.sp,
+                color = TextSoft
+            )
+            Spacer(Modifier.height(10.dp))
+            Stepper(
+                text = formatMinutes(goal) + " / jour",
+                onMinus = {
+                    goal = (goal - 15).coerceAtLeast(30)
+                    Store.setGoalMinutes(ctx, goal)
+                },
+                onPlus = {
+                    goal = (goal + 15).coerceAtMost(720)
+                    Store.setGoalMinutes(ctx, goal)
+                }
+            )
+        }
+
+        GlassCard(Modifier.fillMaxWidth().staggerIn(3)) {
+            Text("Bilan du soir", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text(
+                "Chaque soir : ta moyenne par jour et la comparaison avec la semaine dernière.",
+                fontSize = 12.sp,
+                color = TextSoft
+            )
+            Spacer(Modifier.height(10.dp))
+            Stepper(
+                text = "%d h 00".format(hour),
+                onMinus = {
+                    hour = if (hour <= 17) 23 else hour - 1
+                    Store.setReportHour(ctx, hour)
+                    ReportScheduler.schedule(ctx)
+                },
+                onPlus = {
+                    hour = if (hour >= 23) 17 else hour + 1
+                    Store.setReportHour(ctx, hour)
+                    ReportScheduler.schedule(ctx)
+                }
+            )
+            Spacer(Modifier.height(10.dp))
+            GlassButton(
+                text = if (tested) "Envoyé ✓" else "Tester la notification",
+                onClick = { tested = ReportScheduler.sendNow(ctx) },
+                primary = false,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        GlassCard(Modifier.fillMaxWidth().staggerIn(4)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Mode diagnostic", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Si le blocage d'Instagram ne réagit pas bien : active, ouvre Instagram " +
-                            "(fil, messages, Reels), reviens ici, copie et envoie le résultat.",
+                        "Si le blocage d'une app ne réagit pas bien : active, ouvre l'app " +
+                            "(fil, messages, Reels/Shorts), reviens ici, copie et envoie le résultat.",
                         fontSize = 12.sp,
                         color = TextSoft
                     )
@@ -133,5 +187,20 @@ fun SettingsScreen() {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun Stepper(text: String, onMinus: () -> Unit, onPlus: () -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        GlassButton(text = "−", onClick = onMinus, primary = false, modifier = Modifier.width(72.dp))
+        Text(
+            text,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+        )
+        GlassButton(text = "+", onClick = onPlus, primary = false, modifier = Modifier.width(72.dp))
     }
 }

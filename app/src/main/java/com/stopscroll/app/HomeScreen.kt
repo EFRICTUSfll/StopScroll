@@ -51,11 +51,23 @@ fun HomeScreen(refreshKey: Int) {
     val totalBlocks = remember(refreshKey) { BlockStats.total(ctx) }
     val week = remember(refreshKey) { BlockStats.lastDays(ctx) }
     var projection by remember(refreshKey) { mutableStateOf<ScreenTimeProjection?>(null) }
+    var report by remember(refreshKey) { mutableStateOf<ScreenReport?>(null) }
     var usage by remember { mutableStateOf<UsageSnapshot?>(null) }
+    val selectedApps = remember(refreshKey) { BlockCatalog.selectedApps(ctx) }
+    val targetPkgs = remember(refreshKey) { BlockCatalog.load(ctx).fullPackages }
 
+    // Moyenne + bilan : calculés dès l'autorisation, historique conservé jour par jour
     LaunchedEffect(hasUsage, refreshKey) {
         if (hasUsage) {
-            projection = UsageStatsHelper.project(UsageStatsHelper.averageDailyHours(ctx))
+            val (rep, hours) = withContext(Dispatchers.Default) {
+                runCatching { ScreenHistory.refresh(ctx) }
+                val r = runCatching { ScreenHistory.report(ctx) }.getOrNull()
+                val avgH = if (r != null) r.avgMs / 3_600_000.0
+                else UsageStatsHelper.averageDailyHours(ctx)
+                Pair(r, avgH)
+            }
+            report = rep
+            projection = UsageStatsHelper.project(hours)
         }
     }
 
@@ -130,17 +142,15 @@ fun HomeScreen(refreshKey: Int) {
         ) {
             if (mode == Modes.FOCUS) {
                 GlassCard(Modifier.weight(1f).fillMaxHeight()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ProtectionDot("🎬", blocked = true)
-                        ProtectionDot("🎵", blocked = true)
-                    }
-                    Spacer(Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        ProtectionDot("👻", blocked = BlockerService.BLOCK_SNAP_SPOTLIGHT)
-                        ProtectionDot("💬", blocked = false)
+                    val dots = selectedApps.take(3).map { it.emoji to true } + ("💬" to false)
+                    dots.chunked(2).forEachIndexed { i, row ->
+                        if (i > 0) Spacer(Modifier.height(10.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            row.forEach { ProtectionDot(it.first, blocked = it.second) }
+                        }
                     }
                     Spacer(Modifier.weight(1f))
-                    Text("Bleu = bloqué", fontSize = 11.sp, color = TextSoft)
+                    Text("${selectedApps.size} app(s) • bleu = bloqué", fontSize = 11.sp, color = TextSoft)
                 }
                 GlassCard(Modifier.weight(1f).fillMaxHeight()) {
                     Text("Temps gagné aujourd'hui", fontSize = 13.sp, color = TextSoft)
@@ -154,16 +164,16 @@ fun HomeScreen(refreshKey: Int) {
                 }
             } else {
                 val tiktokMs = usage?.perPackage
-                    ?.filterKeys { it in BlockerService.TIKTOK_PACKAGES }
+                    ?.filterKeys { it in targetPkgs }
                     ?.values?.sum() ?: 0L
                 GlassCard(Modifier.weight(1f).fillMaxHeight()) {
                     GlassCircle(48.dp, intensity = 1.4f) { Text("🧘", fontSize = 22.sp) }
                     Spacer(Modifier.weight(1f))
                     Text("Mode conscient", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Rappel à 5 min, puis à 25 min sur TikTok", fontSize = 12.sp, color = TextSoft)
+                    Text("Rappel à 5 min, puis à 25 min sur tes apps ciblées", fontSize = 12.sp, color = TextSoft)
                 }
                 GlassCard(Modifier.weight(1f).fillMaxHeight()) {
-                    Text("TikTok aujourd'hui", fontSize = 13.sp, color = TextSoft)
+                    Text("Apps ciblées aujourd'hui", fontSize = 13.sp, color = TextSoft)
                     Spacer(Modifier.weight(1f))
                     CountUpText(
                         target = (tiktokMs / 60_000L).toFloat(),
@@ -263,20 +273,26 @@ fun HomeScreen(refreshKey: Int) {
 
         // ----- Projections -----
         projection?.let { p ->
-            GlassCard(Modifier.fillMaxWidth().staggerIn(6)) {
-                Text("Ton temps d'écran moyen", fontSize = 13.sp, color = TextSoft)
-                Row(verticalAlignment = Alignment.Bottom) {
-                    CountUpText(
-                        target = p.hoursPerDay.toFloat(),
-                        format = { "%.1f".format(it) },
-                        fontSize = 56.sp
-                    )
+            BilanCard(report, p.hoursPerDay, Modifier.staggerIn(6))
+            Row(Modifier.staggerIn(6), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                GlassCard(Modifier.weight(1f)) {
+                    Text("Aujourd'hui", fontSize = 13.sp, color = TextSoft)
                     Text(
-                        " h / jour",
-                        fontSize = 18.sp,
-                        color = TextSoft,
-                        modifier = Modifier.padding(bottom = 10.dp)
+                        formatDuration(usage?.totalMillis ?: (report?.todayMs ?: 0L)),
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    Text("d'écran", fontSize = 13.sp, color = TextSoft)
+                }
+                GlassCard(Modifier.weight(1f)) {
+                    Text("Déverrouillages", fontSize = 13.sp, color = TextSoft)
+                    val u = usage?.unlocks ?: 0
+                    Text(
+                        if (u > 0) "$u" else "—",
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text("aujourd'hui", fontSize = 13.sp, color = TextSoft)
                 }
             }
             Row(Modifier.staggerIn(7), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -440,10 +456,11 @@ private fun WeekBars(values: List<Int>, modifier: Modifier = Modifier) {
 }
 
 /**
- * Déblocage d'urgence (mode focus).
- * La « pub » est simulée (anneau de 5 s puis ✓ Validé). C'est ici qu'on branchera
- * une vraie pub récompensée AdMob plus tard.
+ * Pause (mode focus) : 10 secondes de respiration avant de suspendre le blocage.
+ * Aucune pub : la petite friction suffit à se demander « est-ce vraiment nécessaire ? ».
  */
+private const val PAUSE_SECONDS = 10
+
 @Composable
 private fun EmergencyTile() {
     val ctx = LocalContext.current
@@ -465,7 +482,7 @@ private fun EmergencyTile() {
         if (request > 0) {
             phase = 1
             sweep.snapTo(0f)
-            sweep.animateTo(1f, tween(5000, easing = LinearEasing))
+            sweep.animateTo(1f, tween(PAUSE_SECONDS * 1000, easing = LinearEasing))
             phase = 2
             delay(1600)
             Store.unlockFor(ctx, Store.UNLOCK_MINUTES)
@@ -502,10 +519,10 @@ private fun EmergencyTile() {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    CountdownRing(progress = { sweep.value })
+                    CountdownRing(progress = { sweep.value }, totalSeconds = PAUSE_SECONDS)
                     Column {
-                        Text("Publicité en cours", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
-                        Text("Ton déblocage arrive dans un instant.", fontSize = 13.sp, color = TextSoft)
+                        Text("Respire…", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Est-ce vraiment nécessaire ?", fontSize = 13.sp, color = TextSoft)
                     }
                 }
                 2 -> Row(
@@ -543,20 +560,80 @@ private fun EmergencyTile() {
                     )
                 }
                 else -> Column(Modifier.fillMaxWidth()) {
-                    Text("Urgence", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Pause", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Une pub de 5 secondes suspend le blocage pendant ${Store.UNLOCK_MINUTES} min.",
+                        "Respire $PAUSE_SECONDS secondes pour suspendre le blocage pendant ${Store.UNLOCK_MINUTES} min.",
                         fontSize = 13.sp,
                         color = TextSoft
                     )
                     Spacer(Modifier.height(14.dp))
                     GlassButton(
-                        text = "🚨  Débloquer en cas d'urgence",
+                        text = "⏸️  Faire une pause de ${Store.UNLOCK_MINUTES} min",
                         onClick = { request += 1 },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
+        }
+    }
+}
+
+/** Bilan : moyenne 7 jours, comparaison semaine dernière, depuis le début, série, objectif. */
+@Composable
+private fun BilanCard(report: ScreenReport?, fallbackHours: Double, modifier: Modifier = Modifier) {
+    val hours = if (report != null) report.avgMs / 3_600_000.0 else fallbackHours
+    GlassCard(modifier.fillMaxWidth()) {
+        Text("Ton temps d'écran moyen", fontSize = 13.sp, color = TextSoft)
+        Row(verticalAlignment = Alignment.Bottom) {
+            CountUpText(
+                target = hours.toFloat(),
+                format = { "%.1f".format(it) },
+                fontSize = 56.sp
+            )
+            Text(
+                " h / jour",
+                fontSize = 18.sp,
+                color = TextSoft,
+                modifier = Modifier.padding(bottom = 10.dp)
+            )
+        }
+        if (report != null) {
+            val pct = report.changePct
+            Spacer(Modifier.height(4.dp))
+            when {
+                pct == null -> Text(
+                    "Comparaison avec la semaine dernière dès que j'aurai assez de données.",
+                    fontSize = 13.sp, color = TextSoft
+                )
+                pct < 0 -> Text(
+                    "▼ ${-pct} % de moins que la semaine dernière. Bravo ! 👏",
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = GlassMint
+                )
+                pct > 0 -> Text(
+                    "▲ $pct % de plus que la semaine dernière. Tu peux y arriver 💪",
+                    fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = GlassGold
+                )
+                else -> Text("Stable par rapport à la semaine dernière.", fontSize = 14.sp, color = TextSoft)
+            }
+            Spacer(Modifier.height(10.dp))
+            if (report.baselineMs > 0L) {
+                val base = report.baselineMs / 3_600_000.0
+                val since = report.sincePct
+                val sinceText = when {
+                    since == null || since == 0 -> ""
+                    since < 0 -> "  (${-since} % de moins)"
+                    else -> "  ($since % de plus)"
+                }
+                Text(
+                    "Point de départ : %.1f h / jour%s".format(base, sinceText),
+                    fontSize = 12.sp, color = TextSoft
+                )
+            }
+            Text(
+                "Objectif : ${formatMinutes(report.goalMin)} / jour" +
+                    if (report.streak > 0) "  •  🔥 ${report.streak} jour(s) d'affilée" else "",
+                fontSize = 12.sp, color = TextSoft
+            )
         }
     }
 }
