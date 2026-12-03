@@ -3,6 +3,9 @@ package com.stopscroll.app
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,6 +19,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
+/** Attente imposée (secondes) si aucune pub n'est disponible pour quitter le mode focus. */
+private const val MODE_WAIT_SECONDS = 30
+
 @Composable
 fun SettingsScreen() {
     val ctx = LocalContext.current
@@ -27,6 +33,25 @@ fun SettingsScreen() {
     var goal by remember { mutableStateOf(Store.goalMinutes(ctx)) }
     var hour by remember { mutableStateOf(Store.reportHour(ctx)) }
     var tested by remember { mutableStateOf(false) }
+    var gate by remember { mutableStateOf(0) }          // 0 rien, 1 explication, 2 attente
+    var waitRequest by remember { mutableStateOf(0) }
+    val sweep = remember { Animatable(0f) }
+
+    fun finishSwitch() {
+        mode = Modes.CONSCIOUS
+        Store.setMode(ctx, Modes.CONSCIOUS)
+        gate = 0
+    }
+
+    // Sans pub disponible : compte à rebours de 30 s, puis le changement est validé
+    LaunchedEffect(waitRequest) {
+        if (waitRequest > 0) {
+            gate = 2
+            sweep.snapTo(0f)
+            sweep.animateTo(1f, tween(MODE_WAIT_SECONDS * 1000, easing = LinearEasing))
+            finishSwitch()
+        }
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -60,6 +85,8 @@ fun SettingsScreen() {
                 description = "Les apps choisies sont bloquées. Les messages restent libres.",
                 selected = mode == Modes.FOCUS,
                 onClick = {
+                    gate = 0
+                    waitRequest = 0
                     mode = Modes.FOCUS
                     Store.setMode(ctx, Modes.FOCUS)
                 }
@@ -70,10 +97,61 @@ fun SettingsScreen() {
                 description = "Aucun blocage. Rappel après 5 min sur tes apps ciblées, puis à 25 min.",
                 selected = mode == Modes.CONSCIOUS,
                 onClick = {
-                    mode = Modes.CONSCIOUS
-                    Store.setMode(ctx, Modes.CONSCIOUS)
+                    // Quitter le focus demande un effort : une longue pub
+                    if (mode != Modes.CONSCIOUS && gate == 0) gate = 1
                 }
             )
+        }
+
+        if (gate != 0) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                if (gate == 1) {
+                    Text("Désactiver le blocage ?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Pour passer en mode conscient, regarde une pub de 20 à 30 secondes. " +
+                            "Respire, et demande-toi si tu en as vraiment besoin.",
+                        fontSize = 13.sp,
+                        color = TextSoft
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    GlassButton(
+                        text = "📺  Regarder la pub",
+                        onClick = {
+                            val act = ctx.findActivity()
+                            if (act != null && Ads.rewardedReady()) {
+                                Ads.showRewarded(act) { earned -> if (earned) finishSwitch() }
+                            } else {
+                                Ads.loadRewarded(ctx)   // pour la prochaine fois
+                                waitRequest += 1        // sinon : 30 s d'attente
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton(
+                        text = "Annuler",
+                        onClick = { gate = 0 },
+                        primary = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        CountdownRing(progress = { sweep.value }, totalSeconds = MODE_WAIT_SECONDS)
+                        Column {
+                            Text("Patiente…", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Le blocage se désactive dans un instant. Reste sur cet écran, ou reviens au focus.",
+                                fontSize = 13.sp,
+                                color = TextSoft
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {

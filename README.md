@@ -23,3 +23,8 @@ transparente : Android l'impose.
 
 ## Pubs (AdMob)
 Voir `Ads.kt`. IDs de test par défaut : remplace-les par les tiens avant de publier.
+
+## Quitter le mode focus
+Passer du mode focus au mode conscient demande de regarder une pub récompensée (souvent 15 à 30 s,
+la durée est choisie par la régie, pas par l'app). Sans pub disponible : attente de 30 s.
+Passer du conscient au focus reste instantané.
