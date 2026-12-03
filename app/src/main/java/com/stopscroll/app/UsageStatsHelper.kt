@@ -18,7 +18,6 @@ data class ScreenTimeProjection(
 
 object UsageStatsHelper {
 
-    // minSdk 29 requis pour unsafeCheckOpNoThrow
     fun hasPermission(ctx: Context): Boolean {
         val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val mode = ops.unsafeCheckOpNoThrow(
@@ -48,7 +47,6 @@ object UsageStatsHelper {
         return enabled.split(":").any { it.contains(ctx.packageName) && it.contains("BlockerService") }
     }
 
-    /** Temps d'écran moyen par jour sur les `days` derniers jours (en heures). */
     fun averageDailyHours(ctx: Context, days: Int = 7): Double {
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
         val end = System.currentTimeMillis()
@@ -70,29 +68,4 @@ object UsageStatsHelper {
             yearsOver20Years = twenty / 24 / 365
         )
     }
-}
-
-/** Compteur de blocages, stocké sur le téléphone. */
-object BlockStats {
-    private const val PREFS = "stopscroll_stats"
-
-    fun increment(ctx: Context) {
-        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val today = java.time.LocalDate.now().toString()
-        val todayCount = if (p.getString("day", "") == today) p.getInt("today", 0) + 1 else 1
-        p.edit()
-            .putString("day", today)
-            .putInt("today", todayCount)
-            .putInt("total", p.getInt("total", 0) + 1)
-            .apply()
-    }
-
-    fun today(ctx: Context): Int {
-        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val today = java.time.LocalDate.now().toString()
-        return if (p.getString("day", "") == today) p.getInt("today", 0) else 0
-    }
-
-    fun total(ctx: Context): Int =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt("total", 0)
 }

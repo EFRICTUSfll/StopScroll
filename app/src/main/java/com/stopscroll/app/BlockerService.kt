@@ -19,27 +19,14 @@ class BlockerService : AccessibilityService() {
         // true = bloque aussi Snap Spotlight
         const val BLOCK_SNAP_SPOTLIGHT = false
 
-        // On cherche des morceaux de noms d'IDs (plus robuste aux changements d'Instagram)
-        const val IG_REELS_ID_PART = "clips_viewer"
-        const val IG_DM_ID_PART = "direct_thread"
-
         val TIKTOK_PACKAGES = setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
         const val INSTAGRAM = "com.instagram.android"
         const val SNAPCHAT = "com.snapchat.android"
     }
 
-    private val quotes = listOf(
-        "Tu me remercieras quand tu auras réussi 💪",
-        "Ta réussite vaut mieux qu'une heure de scroll 🚀",
-        "Chaque minute gagnée est une compétence en plus 🧠",
-        "Le futur toi te regarde. Fais-lui plaisir 🔥",
-        "Pose le téléphone, construis quelque chose 🛠️",
-        "Les rêves ne se réalisent pas en scrollant ✨"
-    )
-
     private var lastBlockTime = 0L
     private var lastNotifTime = 0L
-    private var cameFromDm = false
+    private var lastDiagTime = 0L
 
     override fun onServiceConnected() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -50,6 +37,8 @@ class BlockerService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
+        if (Store.isUnlocked(this)) return   // déblocage d'urgence actif
+
         when {
             pkg in TIKTOK_PACKAGES -> block(goHome = true)
             pkg == INSTAGRAM -> handleInstagram(event)
@@ -59,19 +48,20 @@ class BlockerService : AccessibilityService() {
 
     private fun handleInstagram(event: AccessibilityEvent) {
         val root = rootInActiveWindow ?: return
-        val inReels = root.hasIdContaining(IG_REELS_ID_PART)
 
-        if (!inReels) {
-            cameFromDm = root.hasIdContaining(IG_DM_ID_PART)
-            return
+        if (Store.diagEnabled(this)) recordDiag(root)
+
+        // 1) Scroll dans le lecteur de reels plein écran (ex. reel reçu en message) → bloque
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            val src = event.source?.viewIdResourceName ?: ""
+            if (src.endsWith("clips_viewer_view_pager")) {
+                block(goHome = false)
+                return
+            }
         }
 
-        if (!cameFromDm) {
-            block(goHome = false)
-        } else if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
-            cameFromDm = false
-            block(goHome = false)
-        }
+        // 2) Onglet Reels sélectionné → bloque. Fil d'actu et messages restent libres.
+        if (root.isReelsTabSelected()) block(goHome = false)
     }
 
     private fun handleSnap() {
@@ -90,7 +80,7 @@ class BlockerService : AccessibilityService() {
 
         if (now - lastNotifTime >= NOTIF_COOLDOWN_MS) {
             lastNotifTime = now
-            notify(quotes.random())
+            notify(Messages.build(this))
         }
     }
 
@@ -100,20 +90,50 @@ class BlockerService : AccessibilityService() {
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setContentTitle("StopScroll")
             .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setAutoCancel(true)
             .setOnlyAlertOnce(true)
             .build()
         nm.notify(1, n)
     }
 
-    private fun AccessibilityNodeInfo.hasIdContaining(part: String, depth: Int = 0): Boolean {
+    // ---------- Détection ----------
+
+    private fun AccessibilityNodeInfo.isReelsTabSelected(depth: Int = 0): Boolean {
         if (depth > 25) return false
-        if (viewIdResourceName?.contains(part) == true) return true
+        val id = viewIdResourceName ?: ""
+        val desc = contentDescription?.toString()?.trim()?.lowercase() ?: ""
+        if (isSelected && (id.endsWith("clips_tab") || desc == "reels" || desc == "reel")) return true
         for (i in 0 until childCount) {
             val child = getChild(i) ?: continue
-            if (child.hasIdContaining(part, depth + 1)) return true
+            if (child.isReelsTabSelected(depth + 1)) return true
         }
         return false
+    }
+
+    // ---------- Diagnostic ----------
+
+    private fun recordDiag(root: AccessibilityNodeInfo) {
+        val now = System.currentTimeMillis()
+        if (now - lastDiagTime < 1500) return
+        lastDiagTime = now
+
+        val seen = Store.getDiag(this).lines().filter { it.isNotBlank() }.toMutableList()
+        collectDiag(root, seen, 0)
+        Store.setDiag(this, seen.joinToString("\n"))
+    }
+
+    private fun collectDiag(node: AccessibilityNodeInfo, out: MutableList<String>, depth: Int) {
+        if (depth > 25 || out.size >= 120) return
+        val id = node.viewIdResourceName
+        if (id != null && listOf("tab", "clips", "direct", "viewer", "feed").any { id.contains(it) }) {
+            val line = "${id.substringAfter(":id/")} sel=${node.isSelected} desc=${node.contentDescription}"
+            if (line !in out) out.add(line)
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            collectDiag(child, out, depth + 1)
+        }
     }
 
     override fun onInterrupt() {}
