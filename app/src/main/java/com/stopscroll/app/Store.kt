@@ -7,6 +7,11 @@ import java.time.LocalDate
 
 data class TodoItem(val text: String, val done: Boolean)
 
+object Modes {
+    const val FOCUS = "focus"
+    const val CONSCIOUS = "conscious"
+}
+
 object Store {
     const val UNLOCK_MINUTES = 10   // durée du déblocage d'urgence
 
@@ -16,9 +21,9 @@ object Store {
     fun getName(ctx: Context): String = p(ctx).getString("name", "") ?: ""
     fun setName(ctx: Context, name: String) = p(ctx).edit().putString("name", name.trim()).apply()
 
-    // ---- Valeur de ton heure (€) ----
-    fun getHourValue(ctx: Context): Float = p(ctx).getFloat("hour_value", 15f)
-    fun setHourValue(ctx: Context, v: Float) = p(ctx).edit().putFloat("hour_value", v).apply()
+    // ---- Mode : focus ou conscient ("" = pas encore choisi) ----
+    fun getMode(ctx: Context): String = p(ctx).getString("mode", "") ?: ""
+    fun setMode(ctx: Context, mode: String) = p(ctx).edit().putString("mode", mode).apply()
 
     // ---- Projets (todo) ----
     fun getTodos(ctx: Context): List<TodoItem> {
@@ -80,6 +85,18 @@ fun formatMinutes(min: Int): String =
 
 /** Messages des notifications : personnalisés avec le prénom et les projets. */
 object Messages {
+    /** Rappel simple du mode conscient. */
+    fun conscious(ctx: Context, minutes: Int): String {
+        val name = Store.getName(ctx)
+        val p = if (name.isBlank()) "" else "$name, "
+        val msg = if (minutes < 15) {
+            "${p}tu es sur TikTok depuis $minutes minutes. Il y a mieux à faire 🙂"
+        } else {
+            "${p}ça fait $minutes minutes que tu es sur TikTok. Tu mérites mieux que ça ✋"
+        }
+        return msg.replaceFirstChar { it.uppercase() }
+    }
+
     fun build(ctx: Context): String {
         val name = Store.getName(ctx)
         val p = if (name.isBlank()) "" else "$name, "

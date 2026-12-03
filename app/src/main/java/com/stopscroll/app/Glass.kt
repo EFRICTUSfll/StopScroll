@@ -463,3 +463,19 @@ fun GlassStep(
         if (!done) GlassButton(buttonText, onClick)
     }
 }
+
+/** Petit point qui pulse : indique les données « en direct ». */
+@Composable
+fun LiveDot() {
+    val t = rememberInfiniteTransition(label = "live")
+    val a = t.animateFloat(
+        initialValue = 0.25f, targetValue = 1f, label = "liveA",
+        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse)
+    )
+    Box(
+        Modifier
+            .size(8.dp)
+            .graphicsLayer { alpha = a.value }
+            .background(GlassMint, CircleShape)
+    )
+}

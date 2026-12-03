@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -13,7 +12,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
@@ -22,7 +20,7 @@ import kotlinx.coroutines.delay
 fun SettingsScreen() {
     val ctx = LocalContext.current
     var name by remember { mutableStateOf(Store.getName(ctx)) }
-    var hourText by remember { mutableStateOf(Store.getHourValue(ctx).toString()) }
+    var mode by remember { mutableStateOf(Store.getMode(ctx).ifBlank { Modes.FOCUS }) }
     var diagOn by remember { mutableStateOf(Store.diagEnabled(ctx)) }
     var diagLines by remember { mutableStateOf(Store.getDiag(ctx).lines().count { it.isNotBlank() }) }
     var copied by remember { mutableStateOf(false) }
@@ -51,7 +49,31 @@ fun SettingsScreen() {
             modifier = Modifier.staggerIn(0)
         )
 
-        GlassCard(Modifier.fillMaxWidth().staggerIn(1)) {
+        Column(Modifier.staggerIn(1), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Mode", fontSize = 13.sp, color = TextSoft)
+            ModeOption(
+                emoji = "🎯",
+                title = "Mode focus",
+                description = "Reels et TikTok bloqués. Messages Instagram libres.",
+                selected = mode == Modes.FOCUS,
+                onClick = {
+                    mode = Modes.FOCUS
+                    Store.setMode(ctx, Modes.FOCUS)
+                }
+            )
+            ModeOption(
+                emoji = "🧘",
+                title = "Mode conscient",
+                description = "Aucune limite. Rappel après 5 min sur TikTok, puis à 25 min.",
+                selected = mode == Modes.CONSCIOUS,
+                onClick = {
+                    mode = Modes.CONSCIOUS
+                    Store.setMode(ctx, Modes.CONSCIOUS)
+                }
+            )
+        }
+
+        GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {
             Text("Ton prénom", fontSize = 13.sp, color = TextSoft)
             Spacer(Modifier.height(8.dp))
             GlassTextField(
@@ -62,27 +84,9 @@ fun SettingsScreen() {
                 },
                 placeholder = "Prénom"
             )
-            Spacer(Modifier.height(16.dp))
-            Text("Valeur de ton heure (€)", fontSize = 13.sp, color = TextSoft)
-            Spacer(Modifier.height(8.dp))
-            GlassTextField(
-                value = hourText,
-                onValueChange = { txt ->
-                    hourText = txt
-                    txt.replace(',', '.').toFloatOrNull()?.let { Store.setHourValue(ctx, it) }
-                },
-                placeholder = "15",
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Sert à calculer combien tu « gagnes » dans le dashboard.",
-                fontSize = 12.sp,
-                color = TextSoft
-            )
         }
 
-        GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {
+        GlassCard(Modifier.fillMaxWidth().staggerIn(3)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Mode diagnostic", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)

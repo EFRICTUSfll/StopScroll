@@ -48,14 +48,20 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color.White) {
                     val ctx = LocalContext.current
                     var hasName by remember { mutableStateOf(Store.getName(ctx).isNotBlank()) }
+                    var hasMode by remember { mutableStateOf(Store.getMode(ctx).isNotBlank()) }
+                    val stage = if (!hasName) 0 else if (!hasMode) 1 else 2
                     GlassBackground {
                         Crossfade(
-                            targetState = hasName,
+                            targetState = stage,
                             animationSpec = tween(450),
                             label = "onboarding",
                             modifier = Modifier.fillMaxSize()
-                        ) { named ->
-                            if (!named) OnboardingScreen { hasName = true } else MainApp(refreshKey)
+                        ) { st ->
+                            when (st) {
+                                0 -> OnboardingScreen { hasName = true }
+                                1 -> ModeScreen { hasMode = true }
+                                else -> MainApp(refreshKey)
+                            }
                         }
                     }
                 }
