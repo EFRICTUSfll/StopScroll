@@ -14,3 +14,12 @@ App Android qui réduit les distractions (scroll infini) tout en laissant passer
 2. Onglet **Actions** → workflow **Build APK** → attends le ✅ (3 à 6 min).
 3. Clique sur le run → section **Artifacts** → télécharge **StopScroll-APK**.
 4. Dézippe, envoie `app-debug.apk` sur ton téléphone, installe-le.
+
+## Logo
+Remplace `app/src/main/res/drawable-nodpi/logo.png` (carré, 1024x1024, garde le motif dans les ~60 %
+du centre) : c'est l'icône de l'app, le logo dans l'app et la grande icône des notifications.
+La petite icône de la barre de statut (`res/drawable/ic_notification.xml`) doit rester blanche et
+transparente : Android l'impose.
+
+## Pubs (AdMob)
+Voir `Ads.kt`. IDs de test par défaut : remplace-les par les tiens avant de publier.

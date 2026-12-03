@@ -321,6 +321,9 @@ fun HomeScreen(refreshKey: Int) {
                 )
             }
         }
+
+        // ----- Pub (bannière) -----
+        if (Ads.ENABLED) BannerAd(Modifier.staggerIn(9))
     }
 }
 
@@ -468,6 +471,7 @@ private fun EmergencyTile() {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var phase by remember { mutableStateOf(0) }       // 0 normal, 1 attente pub, 2 validé
     var request by remember { mutableStateOf(0) }
+    var adRewards by remember { mutableStateOf(0) }   // +1 à chaque pub regardée en entier
     val sweep = remember { Animatable(0f) }
 
     LaunchedEffect(unlockedUntil) {
@@ -483,6 +487,18 @@ private fun EmergencyTile() {
             phase = 1
             sweep.snapTo(0f)
             sweep.animateTo(1f, tween(PAUSE_SECONDS * 1000, easing = LinearEasing))
+            phase = 2
+            delay(1600)
+            Store.unlockFor(ctx, Store.UNLOCK_MINUTES)
+            unlockedUntil = Store.unlockUntil(ctx)
+            now = System.currentTimeMillis()
+            phase = 0
+        }
+    }
+
+    // Pub regardée jusqu'au bout → validé
+    LaunchedEffect(adRewards) {
+        if (adRewards > 0) {
             phase = 2
             delay(1600)
             Store.unlockFor(ctx, Store.UNLOCK_MINUTES)
@@ -562,14 +578,23 @@ private fun EmergencyTile() {
                 else -> Column(Modifier.fillMaxWidth()) {
                     Text("Pause", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Respire $PAUSE_SECONDS secondes pour suspendre le blocage pendant ${Store.UNLOCK_MINUTES} min.",
+                        "Regarde une courte pub pour suspendre le blocage pendant ${Store.UNLOCK_MINUTES} min. " +
+                            "(Sans pub disponible : $PAUSE_SECONDS secondes de respiration.)",
                         fontSize = 13.sp,
                         color = TextSoft
                     )
                     Spacer(Modifier.height(14.dp))
                     GlassButton(
-                        text = "⏸️  Faire une pause de ${Store.UNLOCK_MINUTES} min",
-                        onClick = { request += 1 },
+                        text = "📺  Regarder une pub pour faire une pause",
+                        onClick = {
+                            val act = ctx.findActivity()
+                            if (act != null && Ads.rewardedReady()) {
+                                Ads.showRewarded(act) { earned -> if (earned) adRewards += 1 }
+                            } else {
+                                Ads.loadRewarded(ctx)   // pour la prochaine fois
+                                request += 1            // sinon : respiration de 10 s
+                            }
+                        },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }

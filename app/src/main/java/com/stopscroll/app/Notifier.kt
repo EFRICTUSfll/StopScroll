@@ -30,7 +30,7 @@ object Notifier {
     }
 
     private fun logo(ctx: Context): Bitmap? =
-        ContextCompat.getDrawable(ctx, R.drawable.ic_logo)?.toBitmap(192, 192)
+        ContextCompat.getDrawable(ctx, R.drawable.logo)?.toBitmap(192, 192)
 
     fun send(ctx: Context, id: Int, text: String, channel: String = CH_MOTIV, title: String = "StopScroll") {
         ensureChannels(ctx)
