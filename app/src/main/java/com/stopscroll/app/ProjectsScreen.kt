@@ -1,10 +1,12 @@
 package com.stopscroll.app
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -24,75 +26,114 @@ fun ProjectsScreen() {
     fun save(list: List<TodoItem>) {
         todos = list
         Store.saveTodos(ctx, list)
+        preview = Messages.build(ctx)
     }
 
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
             .padding(horizontal = 20.dp)
-            .padding(top = 24.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(top = 16.dp, bottom = 130.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Tes projets 🎯", fontSize = 30.sp, fontWeight = FontWeight.Black)
-        Text(
-            "Écris ce que tu veux accomplir. Tes notifications te le rappelleront.",
-            color = Muted,
-            fontSize = 15.sp
-        )
+        Column(Modifier.staggerIn(0)) {
+            Text("Tes projets", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+            Text(
+                "Tes notifications te rappellent ce que tu veux accomplir.",
+                color = TextSoft,
+                fontSize = 15.sp
+            )
+        }
 
-        AppCard {
-            OutlinedTextField(
+        GlassCard(Modifier.fillMaxWidth().staggerIn(1)) {
+            GlassTextField(
                 value = input,
                 onValueChange = { input = it },
-                label = { Text("Ton projet (à l'infinitif)") },
-                placeholder = { Text("passer le permis") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = "passer le permis"
             )
+            Spacer(Modifier.height(6.dp))
+            Text("Écris-le à l'infinitif : « va passer le permis ».", fontSize = 12.sp, color = TextSoft)
             Spacer(Modifier.height(12.dp))
-            Button(
+            GlassButton(
+                text = "Ajouter",
                 onClick = {
                     if (input.isNotBlank()) {
                         save(todos + TodoItem(input.trim(), false))
                         input = ""
-                        preview = Messages.build(ctx)
                     }
                 },
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Accent)
-            ) { Text("Ajouter") }
+                enabled = input.isNotBlank(),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
-        todos.forEachIndexed { index, item ->
-            AppCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(
-                        checked = item.done,
-                        onCheckedChange = { checked ->
-                            save(todos.mapIndexed { i, t -> if (i == index) t.copy(done = checked) else t })
-                            preview = Messages.build(ctx)
-                        }
-                    )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (todos.isEmpty()) {
+                GlassCard(Modifier.fillMaxWidth()) {
                     Text(
-                        item.text,
-                        modifier = Modifier.weight(1f),
-                        color = if (item.done) Muted else androidx.compose.ui.graphics.Color.White,
-                        textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None
+                        "Aucun projet pour l'instant. Ajoute une action concrète : " +
+                            "c'est elle qui apparaîtra dans tes notifications.",
+                        color = TextSoft,
+                        fontSize = 14.sp
                     )
-                    TextButton(onClick = {
-                        save(todos.filterIndexed { i, _ -> i != index })
-                        preview = Messages.build(ctx)
-                    }) { Text("✕", color = Muted) }
+                }
+            }
+            todos.forEachIndexed { index, item ->
+                GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        GlassCheck(item.done) { checked ->
+                            save(todos.mapIndexed { i, t -> if (i == index) t.copy(done = checked) else t })
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Text(
+                            item.text,
+                            fontSize = 16.sp,
+                            modifier = Modifier.weight(1f),
+                            color = if (item.done) TextSoft else androidx.compose.ui.graphics.Color.White,
+                            textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None
+                        )
+                        Text(
+                            "✕",
+                            color = TextSoft,
+                            fontSize = 18.sp,
+                            modifier = Modifier
+                                .pressable { save(todos.filterIndexed { i, _ -> i != index }) }
+                                .padding(8.dp)
+                        )
+                    }
                 }
             }
         }
 
-        AppCard {
-            Text("Aperçu de ta prochaine notif", color = Muted, fontSize = 13.sp)
-            Spacer(Modifier.height(8.dp))
-            Text(preview, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            TextButton(onClick = { preview = Messages.build(ctx) }) { Text("Autre exemple") }
+        // Aperçu façon notification
+        GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {
+            Text("Aperçu de ta prochaine notification", fontSize = 13.sp, color = TextSoft)
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.Top) {
+                GlassCircle(40.dp, intensity = 1.4f) { Text("🚀", fontSize = 18.sp) }
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row {
+                        Text("StopScroll", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("maintenant", fontSize = 12.sp, color = TextSoft)
+                    }
+                    Text(preview, fontSize = 15.sp)
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+            GlassButton(
+                text = "Autre exemple",
+                onClick = { preview = Messages.build(ctx) },
+                primary = false,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

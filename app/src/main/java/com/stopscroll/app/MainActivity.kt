@@ -4,19 +4,28 @@ import android.Manifest
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.*
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
 
@@ -27,18 +36,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         if (Build.VERSION.SDK_INT >= 33) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
         setContent {
             StopScrollTheme {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                Surface(Modifier.fillMaxSize(), color = Color.Transparent, contentColor = Color.White) {
                     val ctx = LocalContext.current
                     var hasName by remember { mutableStateOf(Store.getName(ctx).isNotBlank()) }
-                    if (!hasName) {
-                        OnboardingScreen { hasName = true }
-                    } else {
-                        MainApp(refreshKey)
+                    GlassBackground {
+                        Crossfade(
+                            targetState = hasName,
+                            animationSpec = tween(450),
+                            label = "onboarding",
+                            modifier = Modifier.fillMaxSize()
+                        ) { named ->
+                            if (!named) OnboardingScreen { hasName = true } else MainApp(refreshKey)
+                        }
                     }
                 }
             }
@@ -54,36 +72,73 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun MainApp(refreshKey: Int) {
     var tab by remember { mutableStateOf(0) }
-    val items = listOf("🏠" to "Accueil", "🎯" to "Projets", "⚙️" to "Réglages")
 
-    Box(
-        Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(Color(0xFF1A1440), Bg)))
-    ) {
-        Scaffold(
-            containerColor = Color.Transparent,
-            bottomBar = {
-                NavigationBar(containerColor = CardBg) {
-                    items.forEachIndexed { i, (icon, label) ->
-                        NavigationBarItem(
-                            selected = tab == i,
-                            onClick = { tab = i },
-                            icon = { Text(icon, fontSize = 20.sp) },
-                            label = { Text(label) },
-                            colors = NavigationBarItemDefaults.colors(
-                                indicatorColor = Accent.copy(alpha = 0.35f)
-                            )
-                        )
-                    }
-                }
+    Box(Modifier.fillMaxSize()) {
+        Crossfade(
+            targetState = tab,
+            animationSpec = tween(320),
+            label = "tabs",
+            modifier = Modifier.fillMaxSize()
+        ) { t ->
+            when (t) {
+                0 -> HomeScreen(refreshKey)
+                1 -> ProjectsScreen()
+                else -> SettingsScreen()
             }
-        ) { padding ->
-            Box(Modifier.padding(padding)) {
-                when (tab) {
-                    0 -> HomeScreen(refreshKey)
-                    1 -> ProjectsScreen()
-                    else -> SettingsScreen()
+        }
+        GlassTabBar(
+            selected = tab,
+            onSelect = { tab = it },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 24.dp, vertical = 14.dp)
+        )
+    }
+}
+
+/** Barre d'onglets flottante en verre, avec une pastille qui glisse. */
+@Composable
+fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
+    val items = listOf("🏠" to "Accueil", "🎯" to "Projets", "⚙️" to "Réglages")
+    val pos = animateFloatAsState(
+        targetValue = selected.toFloat(),
+        animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
+        label = "tabpos"
+    )
+
+    BoxWithConstraints(
+        modifier
+            .fillMaxWidth()
+            .height(68.dp)
+            .glass(RoundedCornerShape(50), intensity = 1.2f)
+            .padding(6.dp)
+    ) {
+        val itemW = maxWidth / items.size
+        Box(
+            Modifier
+                .offset { IntOffset((itemW.toPx() * pos.value).roundToInt(), 0) }
+                .width(itemW)
+                .fillMaxHeight()
+                .glass(RoundedCornerShape(50), intensity = 2.0f)
+        )
+        Row(Modifier.fillMaxSize()) {
+            items.forEachIndexed { i, (icon, label) ->
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .pressable { onSelect(i) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(icon, fontSize = 20.sp)
+                    Text(
+                        label,
+                        fontSize = 11.sp,
+                        fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (i == selected) Color.White else TextSoft
+                    )
                 }
             }
         }

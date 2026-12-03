@@ -1,15 +1,32 @@
 package com.stopscroll.app
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -36,116 +53,172 @@ fun HomeScreen(refreshKey: Int) {
         }
     }
 
+    val needsSetup = !(hasUsage && blockerOn)
     val todayMin = todayBlocks * BlockStats.MINUTES_PER_BLOCK
     val totalMin = totalBlocks * BlockStats.MINUTES_PER_BLOCK
-    fun euros(min: Int): String = "%.0f €".format(min / 60f * hourValue)
+    val weekMin = week.sum() * BlockStats.MINUTES_PER_BLOCK
+    fun euros(min: Int): Float = min / 60f * hourValue
 
     Column(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
             .padding(horizontal = 20.dp)
-            .padding(top = 24.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+            .padding(top = 16.dp, bottom = 130.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("Salut $name 👋", fontSize = 30.sp, fontWeight = FontWeight.Black)
-        Text("Chaque scroll évité, c'est du temps pour ton projet.", color = Muted, fontSize = 15.sp)
-
-        // ----- Configuration / protection -----
-        if (hasUsage && blockerOn) {
-            AppCard {
-                Text("🛡️ Protection active", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Accent2)
-                Spacer(Modifier.height(4.dp))
-                Text("Reels, TikTok bloqués. Messages Instagram libres.", color = Muted, fontSize = 13.sp)
+        // ----- En-tête -----
+        Row(Modifier.staggerIn(0), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Salut $name", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
+                Text("Chaque scroll évité nourrit ton projet.", color = TextSoft, fontSize = 15.sp)
             }
-        } else {
-            AppCard {
-                Text("Configuration", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            StatusPill(ok = !needsSetup)
+        }
+
+        // ----- Configuration (disparaît quand tout est actif) -----
+        AnimatedVisibility(
+            visible = needsSetup,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
+        ) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("Configuration", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.height(14.dp))
-                StepRow(1, "Temps d'écran", "Pour calculer ta moyenne", hasUsage, "Autoriser") {
+                GlassStep(1, "Temps d'écran", "Pour calculer ta moyenne", hasUsage, "Autoriser") {
                     UsageStatsHelper.openUsageSettings(ctx)
                 }
                 Spacer(Modifier.height(14.dp))
-                StepRow(2, "Blocage", "Active StopScroll en accessibilité", blockerOn, "Activer") {
+                GlassStep(2, "Blocage", "Active StopScroll en accessibilité", blockerOn, "Activer") {
                     UsageStatsHelper.openAccessibilitySettings(ctx)
                 }
             }
         }
 
-        // ----- Urgence -----
-        EmergencyCard()
-
-        // ----- Dashboard -----
-        Text("Ton dashboard", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            AppCard(Modifier.weight(1f)) {
-                Text("Temps gagné aujourd'hui", color = Muted, fontSize = 13.sp)
-                Text(formatMinutes(todayMin), fontSize = 26.sp, fontWeight = FontWeight.Black, color = Accent2)
+        // ----- Protection + valeur gagnée -----
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(176.dp)
+                .staggerIn(1),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ProtectionDot("🎬", blocked = true)
+                    ProtectionDot("🎵", blocked = true)
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ProtectionDot("👻", blocked = BlockerService.BLOCK_SNAP_SPOTLIGHT)
+                    ProtectionDot("💬", blocked = false)
+                }
+                Spacer(Modifier.weight(1f))
+                Text("Bleu = bloqué", fontSize = 11.sp, color = TextSoft)
             }
-            AppCard(Modifier.weight(1f)) {
-                Text("Valeur aujourd'hui", color = Muted, fontSize = 13.sp)
-                Text(euros(todayMin), fontSize = 26.sp, fontWeight = FontWeight.Black, color = Accent)
+            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
+                Text("Gagné aujourd'hui", fontSize = 13.sp, color = TextSoft)
+                Spacer(Modifier.weight(1f))
+                CountUpText(
+                    target = euros(todayMin),
+                    format = { "%.0f €".format(it) },
+                    fontSize = 44.sp
+                )
+                Text(formatMinutes(todayMin), fontSize = 14.sp, color = TextSoft)
+                Text("$todayBlocks blocage(s)", fontSize = 12.sp, color = TextSoft)
             }
         }
 
-        AppCard {
-            Text("Depuis le début", color = Muted, fontSize = 13.sp)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "${formatMinutes(totalMin)}  •  ${euros(totalMin)}",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Text("$totalBlocks blocages", color = Muted, fontSize = 13.sp)
-            Spacer(Modifier.height(16.dp))
-            WeekChart(week)
+        // ----- Urgence -----
+        Box(Modifier.staggerIn(2)) { EmergencyTile() }
+
+        // ----- Semaine + jauges -----
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .height(230.dp)
+                .staggerIn(3),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
+                Text("7 derniers jours", fontSize = 13.sp, color = TextSoft)
+                CountUpText(
+                    target = weekMin.toFloat(),
+                    format = { formatMinutes(it.roundToInt()) },
+                    fontSize = 28.sp
+                )
+                Spacer(Modifier.height(10.dp))
+                WeekBars(week, Modifier.weight(1f))
+            }
+            GaugeColumn(todayMin / 60f, "⏱️", "Jour")
+            GaugeColumn(weekMin / 420f, "📅", "Semaine")
+        }
+
+        // ----- Total -----
+        GlassCard(Modifier.fillMaxWidth().staggerIn(4)) {
+            Text("Depuis le début", fontSize = 13.sp, color = TextSoft)
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
+                CountUpText(
+                    target = totalMin.toFloat(),
+                    format = { formatMinutes(it.roundToInt()) },
+                    fontSize = 34.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                CountUpText(
+                    target = euros(totalMin),
+                    format = { "%.0f €".format(it) },
+                    fontSize = 34.sp,
+                    color = GlassGold
+                )
+            }
+            Text("$totalBlocks blocages au total", fontSize = 12.sp, color = TextSoft)
             Spacer(Modifier.height(8.dp))
             Text(
                 "Estimation : 1 blocage = ${BlockStats.MINUTES_PER_BLOCK} min gagnées. " +
                     "La valeur utilise ton tarif horaire (réglages).",
-                color = Muted,
-                fontSize = 11.sp
+                fontSize = 11.sp,
+                color = TextSoft
             )
         }
 
-        // ----- Temps d'écran & projection -----
+        // ----- Temps d'écran et projections -----
         projection?.let { p ->
-            AppCard {
-                Text("Ton temps d'écran moyen", color = Muted)
+            GlassCard(Modifier.fillMaxWidth().staggerIn(5)) {
+                Text("Ton temps d'écran moyen", fontSize = 13.sp, color = TextSoft)
                 Row(verticalAlignment = Alignment.Bottom) {
-                    Text(
-                        "%.1f".format(p.hoursPerDay),
-                        fontSize = 56.sp,
-                        fontWeight = FontWeight.Black,
-                        color = Accent2
+                    CountUpText(
+                        target = p.hoursPerDay.toFloat(),
+                        format = { "%.1f".format(it) },
+                        fontSize = 56.sp
                     )
                     Text(
                         " h / jour",
                         fontSize = 18.sp,
-                        color = Muted,
+                        color = TextSoft,
                         modifier = Modifier.padding(bottom = 10.dp)
                     )
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                AppCard(Modifier.weight(1f)) {
-                    Text("En 1 an", color = Muted, fontSize = 13.sp)
-                    Text("${p.daysPerYear.roundToInt()} jours", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                    Text("${p.hoursPerYear.roundToInt()} h", color = Muted, fontSize = 13.sp)
+            Row(Modifier.staggerIn(6), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                GlassCard(Modifier.weight(1f)) {
+                    Text("En 1 an", fontSize = 13.sp, color = TextSoft)
+                    Text("${p.daysPerYear.roundToInt()} jours", fontSize = 24.sp, fontWeight = FontWeight.SemiBold)
+                    Text("${p.hoursPerYear.roundToInt()} h", fontSize = 13.sp, color = TextSoft)
                 }
-                AppCard(Modifier.weight(1f)) {
-                    Text("Sur 20 ans", color = Muted, fontSize = 13.sp)
+                GlassCard(Modifier.weight(1f)) {
+                    Text("Sur 20 ans", fontSize = 13.sp, color = TextSoft)
                     Text(
                         "%.1f ans".format(p.yearsOver20Years),
                         fontSize = 24.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Accent
+                        fontWeight = FontWeight.SemiBold,
+                        color = GlassGold
                     )
-                    Text("${p.daysOver20Years.roundToInt()} jours", color = Muted, fontSize = 13.sp)
+                    Text("${p.daysOver20Years.roundToInt()} jours", fontSize = 13.sp, color = TextSoft)
                 }
             }
-            AppCard {
+            GlassCard(Modifier.fillMaxWidth().staggerIn(7)) {
                 Text(
                     "Imagine ce temps investi à lancer ton projet, apprendre un métier ou " +
                         "construire ton business. C'est là que tu peux le reprendre. 💪",
@@ -158,33 +231,73 @@ fun HomeScreen(refreshKey: Int) {
 }
 
 @Composable
-private fun WeekChart(values: List<Int>) {
-    val maxV = (values.maxOrNull() ?: 0).coerceAtLeast(1)
-    val today = java.time.LocalDate.now()
-    Row(
+private fun ProtectionDot(emoji: String, blocked: Boolean) {
+    GlassCircle(
+        diameter = 48.dp,
+        tint = if (blocked) GlassBlue else Color.White,
+        intensity = if (blocked) 2.3f else 1f
+    ) { Text(emoji, fontSize = 22.sp) }
+}
+
+@Composable
+private fun GaugeColumn(progress: Float, icon: String, label: String) {
+    Column(
         Modifier
-            .fillMaxWidth()
-            .height(110.dp),
+            .width(66.dp)
+            .fillMaxHeight(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        GlassGauge(progress, icon, Modifier.weight(1f).fillMaxWidth())
+        Spacer(Modifier.height(6.dp))
+        Text(label, fontSize = 11.sp, color = TextSoft)
+    }
+}
+
+@Composable
+private fun WeekBars(values: List<Int>, modifier: Modifier = Modifier) {
+    val maxV = (values.maxOrNull() ?: 0).coerceAtLeast(1)
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(350)
+        shown = true
+    }
+    val today = java.time.LocalDate.now()
+
+    Row(
+        modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.Bottom
     ) {
         values.forEachIndexed { i, v ->
             val day = today.minusDays((values.size - 1 - i).toLong())
+            val target = if (shown) (84 * v / maxV).coerceAtLeast(5).dp else 5.dp
+            val h by animateDpAsState(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessLow),
+                label = "bar"
+            )
+            val isToday = i == values.lastIndex
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("$v", fontSize = 11.sp, color = Muted)
                 Box(
                     Modifier
-                        .width(26.dp)
-                        .height((70 * v / maxV).coerceAtLeast(4).dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (i == values.lastIndex) Accent2 else Accent)
+                        .width(13.dp)
+                        .height(h)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                if (isToday) listOf(GlassGold, GlassGold.copy(alpha = 0.55f))
+                                else listOf(Color.White.copy(alpha = 0.95f), Color.White.copy(alpha = 0.45f))
+                            )
+                        )
                 )
+                Spacer(Modifier.height(5.dp))
                 Text(
                     day.dayOfWeek
                         .getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.FRENCH)
-                        .take(3),
-                    fontSize = 11.sp,
-                    color = Muted
+                        .take(1)
+                        .uppercase(),
+                    fontSize = 10.sp,
+                    color = TextSoft
                 )
             }
         }
@@ -193,19 +306,19 @@ private fun WeekChart(values: List<Int>) {
 
 /**
  * Déblocage d'urgence.
- * Pour l'instant la "pub" est simulée (attente de 5 s puis ✓ validé).
- * C'est ici qu'on branchera une vraie pub récompensée AdMob plus tard.
+ * La « pub » est simulée (anneau de 5 s puis ✓ Validé). C'est ici qu'on branchera
+ * une vraie pub récompensée AdMob plus tard.
  */
 @Composable
-private fun EmergencyCard() {
+private fun EmergencyTile() {
     val ctx = LocalContext.current
     var unlockedUntil by remember { mutableStateOf(Store.unlockUntil(ctx)) }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     var phase by remember { mutableStateOf(0) }       // 0 normal, 1 attente pub, 2 validé
-    var countdown by remember { mutableStateOf(5) }
     var request by remember { mutableStateOf(0) }
+    val sweep = remember { Animatable(0f) }
 
-    // Met à jour le compte à rebours du déblocage
+    // Compte à rebours du déblocage
     LaunchedEffect(unlockedUntil) {
         while (System.currentTimeMillis() < unlockedUntil) {
             now = System.currentTimeMillis()
@@ -214,17 +327,14 @@ private fun EmergencyCard() {
         now = System.currentTimeMillis()
     }
 
-    // Séquence : 5 s d'attente → ✓ validé → déblocage
+    // Séquence : anneau 5 s → ✓ validé → déblocage
     LaunchedEffect(request) {
         if (request > 0) {
             phase = 1
-            countdown = 5
-            while (countdown > 0) {
-                delay(1000)
-                countdown -= 1
-            }
+            sweep.snapTo(0f)
+            sweep.animateTo(1f, tween(5000, easing = LinearEasing))
             phase = 2
-            delay(1500)
+            delay(1600)
             Store.unlockFor(ctx, Store.UNLOCK_MINUTES)
             unlockedUntil = Store.unlockUntil(ctx)
             now = System.currentTimeMillis()
@@ -233,54 +343,86 @@ private fun EmergencyCard() {
     }
 
     val remainingSec = ((unlockedUntil - now) / 1000).coerceAtLeast(0)
-    val unlocked = remainingSec > 0
+    val ui = when {
+        phase == 1 -> 1
+        phase == 2 -> 2
+        remainingSec > 0 -> 3
+        else -> 0
+    }
 
-    AppCard {
-        when {
-            phase == 1 -> {
-                Text("📺 Publicité en cours…", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(color = Accent, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.width(12.dp))
-                    Text("Encore ${countdown}s", color = Muted)
+    GlassCard(
+        Modifier
+            .fillMaxWidth()
+            .animateContentSize(spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow))
+    ) {
+        AnimatedContent(
+            targetState = ui,
+            transitionSpec = {
+                (fadeIn(tween(350)) + scaleIn(initialScale = 0.9f, animationSpec = tween(350))) togetherWith
+                    fadeOut(tween(200))
+            },
+            label = "urgence"
+        ) { state ->
+            when (state) {
+                1 -> Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    CountdownRing(progress = { sweep.value })
+                    Column {
+                        Text("Publicité en cours", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Ton déblocage arrive dans un instant.", fontSize = 13.sp, color = TextSoft)
+                    }
                 }
-            }
-            phase == 2 -> {
-                Text("✓ Validé", fontSize = 30.sp, fontWeight = FontWeight.Black, color = Accent2)
-                Text("Blocage suspendu pour ${Store.UNLOCK_MINUTES} min", color = Muted)
-            }
-            unlocked -> {
-                Text("🔓 Blocage suspendu", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "%d:%02d".format(remainingSec / 60, remainingSec % 60),
-                    fontSize = 40.sp,
-                    fontWeight = FontWeight.Black,
-                    color = Accent2
-                )
-                Spacer(Modifier.height(8.dp))
-                Button(
-                    onClick = {
-                        Store.relock(ctx)
-                        unlockedUntil = 0L
-                    },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent)
-                ) { Text("Réactiver le blocage maintenant") }
-            }
-            else -> {
-                Text("Urgence ?", fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                Text(
-                    "Regarde une pub pour suspendre le blocage ${Store.UNLOCK_MINUTES} min.",
-                    color = Muted,
-                    fontSize = 13.sp
-                )
-                Spacer(Modifier.height(12.dp))
-                Button(
-                    onClick = { request += 1 },
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Accent)
-                ) { Text("🚨 Débloquer en cas d'urgence") }
+                2 -> Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    ValidatedBadge()
+                    Column {
+                        Text("Validé", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            "Blocage suspendu pendant ${Store.UNLOCK_MINUTES} min.",
+                            fontSize = 13.sp,
+                            color = TextSoft
+                        )
+                    }
+                }
+                3 -> Column(Modifier.fillMaxWidth()) {
+                    Text("Blocage suspendu", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "%d:%02d".format(remainingSec / 60, remainingSec % 60),
+                        fontSize = 52.sp,
+                        fontWeight = FontWeight.Light,
+                        color = GlassMint,
+                        letterSpacing = (-1).sp
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    GlassButton(
+                        text = "Réactiver le blocage",
+                        onClick = {
+                            Store.relock(ctx)
+                            unlockedUntil = 0L
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                else -> Column(Modifier.fillMaxWidth()) {
+                    Text("Urgence", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Une pub de 5 secondes suspend le blocage pendant ${Store.UNLOCK_MINUTES} min.",
+                        fontSize = 13.sp,
+                        color = TextSoft
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    GlassButton(
+                        text = "🚨  Débloquer en cas d'urgence",
+                        onClick = { request += 1 },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
     }
