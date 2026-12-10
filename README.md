@@ -4,7 +4,7 @@ App Android qui réduit les distractions (scroll infini) tout en laissant passer
 
 - **Blocage au choix** (onglet Blocage) : Instagram (Reels), TikTok, Snapchat (Spotlight),
   YouTube (Shorts), Facebook (Reels), X, Reddit, Pinterest, + n'importe quelle app installée.
-- **Mode focus** (blocage) ou **mode conscient** (rappels à 5 puis 25 min).
+- **Mode focus** (blocage) ou **mode conscient** (rappels à 5 puis 10 min).
 - **Pause** de 10 s de respiration pour suspendre le blocage 10 min (sans pub).
 - **Bilan du soir** : ta moyenne par jour, % vs semaine dernière, série sous ton objectif.
 - Temps d'écran en direct, déverrouillages, projections 1 an / 20 ans, projets dans les notifs.
@@ -24,7 +24,20 @@ transparente : Android l'impose.
 ## Pubs (AdMob)
 Voir `Ads.kt`. IDs de test par défaut : remplace-les par les tiens avant de publier.
 
-## Quitter le mode focus
-Passer du mode focus au mode conscient demande de regarder une pub récompensée (souvent 15 à 30 s,
-la durée est choisie par la régie, pas par l'app). Sans pub disponible : attente de 30 s.
-Passer du conscient au focus reste instantané.
+Emplacements des pubs :
+- **Bannières** : accueil, blocage, réglages.
+- **Pub plein écran** : quand tu changes d'onglet, au maximum toutes les 3 minutes.
+- **Pub récompensée** : pour passer en mode conscient, pour faire une pause, et pour débloquer une app.
+
+## Mode conscient (15 minutes)
+Passer du mode focus au mode conscient demande de regarder une pub récompensée. Sans pub disponible : attente de 30 s.
+
+Le mode conscient dure **15 minutes**, puis l'app repasse **automatiquement en mode focus**. Si tu es
+alors sur une app bloquée entièrement (TikTok par exemple, si elle est choisie), elle est bloquée
+tout de suite. Rappels pendant le conscient : à 5 puis 10 min.
+
+## Choix des apps à bloquer
+- **Ajouter** une app : illimité, sans pub.
+- **Remettre** une app retirée : à tout moment, sans pub.
+- **Retirer** une app du blocage : il faut regarder une pub, et **2 retraits maximum par jour**
+  (sans pub disponible : attente de 30 s).
