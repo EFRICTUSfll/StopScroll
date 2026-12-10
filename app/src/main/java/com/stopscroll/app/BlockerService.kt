@@ -12,9 +12,9 @@ class BlockerService : AccessibilityService() {
         // Délai minimum entre deux notifications (le blocage reste immédiat)
         const val NOTIF_COOLDOWN_MS = 30_000L
 
-        // Mode conscient : rappels après 5 min puis 25 min sur une app entièrement ciblée
+        // Mode conscient (15 min max) : rappels après 5 min puis 10 min sur une app entièrement ciblée
         const val CONSCIOUS_FIRST_MS = 5 * 60_000L
-        const val CONSCIOUS_SECOND_MS = 25 * 60_000L
+        const val CONSCIOUS_SECOND_MS = 10 * 60_000L
         const val CONSCIOUS_CHECK_MS = 10_000L      // fréquence de vérification
         const val SESSION_GRACE_MS = 2 * 60_000L    // pause tolérée avant de remettre à zéro
 
@@ -49,7 +49,7 @@ class BlockerService : AccessibilityService() {
     private var sessionStart = 0L
     private var sessionLastSeen = 0L
     private var sent5 = false
-    private var sent25 = false
+    private var sent25 = false   // (2e rappel, à 10 min)
 
     private val tick = object : Runnable {
         override fun run() {
@@ -85,8 +85,22 @@ class BlockerService : AccessibilityService() {
         sent25 = false
     }
 
+    /** Les 15 minutes sont écoulées : retour au focus, et on bloque l'app en cours si elle est ciblée. */
+    private fun onConsciousEnded() {
+        Notifier.send(this, Notifier.ID_CONSCIOUS, "Le mode conscient est terminé : retour au mode focus 🎯")
+        if (UsageStatsHelper.hasPermission(this)) {
+            val fg = AppUsageProvider.currentForeground(this)
+            if (fg != null && fg in config().fullPackages) block(goHome = true)
+        }
+    }
+
     private fun checkConscious() {
-        if (Store.getMode(this) != Modes.CONSCIOUS) {
+        val mode = Store.getMode(this)   // repasse tout seul en focus après 15 min
+        if (Store.consumeReverted(this)) {
+            resetSession()
+            onConsciousEnded()
+        }
+        if (mode != Modes.CONSCIOUS) {
             resetSession()
             return
         }
@@ -126,7 +140,7 @@ class BlockerService : AccessibilityService() {
         val pkg = event?.packageName?.toString() ?: return
         val c = config()
         if (pkg !in c.watched) return                         // app non choisie : on ignore
-        if (Store.getMode(this) == Modes.CONSCIOUS) return    // aucun blocage en mode conscient
+        if (Store.getMode(this) == Modes.CONSCIOUS) return    // aucun blocage en mode conscient (15 min max)
         if (Store.isUnlocked(this)) return                    // pause active
 
         when {

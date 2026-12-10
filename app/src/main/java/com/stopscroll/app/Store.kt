@@ -15,6 +15,12 @@ object Modes {
 object Store {
     const val UNLOCK_MINUTES = 10   // durée du déblocage d'urgence
 
+    /** Durée du mode conscient : ensuite on revient automatiquement au mode focus. */
+    const val CONSCIOUS_MINUTES = 15
+
+    /** Nombre maximum d'apps qu'on peut retirer de la liste de blocage par jour. */
+    const val MAX_REMOVALS_PER_DAY = 2
+
     private fun p(ctx: Context) = ctx.getSharedPreferences("stopscroll_store", Context.MODE_PRIVATE)
 
     // ---- Prénom ----
@@ -22,8 +28,48 @@ object Store {
     fun setName(ctx: Context, name: String) = p(ctx).edit().putString("name", name.trim()).apply()
 
     // ---- Mode : focus ou conscient ("" = pas encore choisi) ----
-    fun getMode(ctx: Context): String = p(ctx).getString("mode", "") ?: ""
-    fun setMode(ctx: Context, mode: String) = p(ctx).edit().putString("mode", mode).apply()
+    /**
+     * Si le mode conscient est terminé (15 min écoulées), on repasse tout seul en focus.
+     * Le service d'accessibilité est prévenu grâce à [consumeReverted].
+     */
+    fun getMode(ctx: Context): String {
+        val prefs = p(ctx)
+        val m = prefs.getString("mode", "") ?: ""
+        if (m == Modes.CONSCIOUS && System.currentTimeMillis() >= prefs.getLong("conscious_until", 0L)) {
+            prefs.edit()
+                .putString("mode", Modes.FOCUS)
+                .putLong("conscious_until", 0L)
+                .putBoolean("conscious_reverted", true)
+                .apply()
+            return Modes.FOCUS
+        }
+        return m
+    }
+
+    fun setMode(ctx: Context, mode: String) {
+        val e = p(ctx).edit().putString("mode", mode)
+        if (mode == Modes.CONSCIOUS) {
+            e.putLong("conscious_until", System.currentTimeMillis() + CONSCIOUS_MINUTES * 60_000L)
+        } else {
+            e.putLong("conscious_until", 0L)
+        }
+        e.putBoolean("conscious_reverted", false)
+        e.apply()
+    }
+
+    /** Temps restant (ms) en mode conscient, 0 si on n'y est pas. */
+    fun consciousRemainingMs(ctx: Context): Long {
+        if (getMode(ctx) != Modes.CONSCIOUS) return 0L
+        return (p(ctx).getLong("conscious_until", 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
+    }
+
+    /** Vrai une seule fois après un retour automatique du conscient vers le focus. */
+    fun consumeReverted(ctx: Context): Boolean {
+        val prefs = p(ctx)
+        val r = prefs.getBoolean("conscious_reverted", false)
+        if (r) prefs.edit().putBoolean("conscious_reverted", false).apply()
+        return r
+    }
 
     // ---- Projets (todo) ----
     fun getTodos(ctx: Context): List<TodoItem> {
@@ -62,6 +108,27 @@ object Store {
         p(ctx).getStringSet("custom_blocked", emptySet())?.toSet() ?: emptySet()
     fun setCustomBlocked(ctx: Context, pkgs: Set<String>) =
         p(ctx).edit().putStringSet("custom_blocked", pkgs.toSet()).apply()
+
+    // ---- Retraits d'apps (limités par jour) ----
+    // Ajouter ou remettre une app : illimité et sans pub.
+    // En retirer une : pub obligatoire, et 2 fois par jour maximum.
+    fun removalsToday(ctx: Context): Int {
+        val prefs = p(ctx)
+        return if (prefs.getString("removal_day", "") == LocalDate.now().toString())
+            prefs.getInt("removal_count", 0)
+        else 0
+    }
+
+    fun removalsLeft(ctx: Context): Int =
+        (MAX_REMOVALS_PER_DAY - removalsToday(ctx)).coerceAtLeast(0)
+
+    fun recordRemoval(ctx: Context) {
+        val n = removalsToday(ctx) + 1
+        p(ctx).edit()
+            .putString("removal_day", LocalDate.now().toString())
+            .putInt("removal_count", n)
+            .apply()
+    }
 
     // ---- Objectif quotidien (minutes) ----
     fun goalMinutes(ctx: Context): Int = p(ctx).getInt("goal_min", 180)
@@ -119,7 +186,7 @@ object Messages {
     fun conscious(ctx: Context, minutes: Int, app: String): String {
         val name = Store.getName(ctx)
         val p = if (name.isBlank()) "" else "$name, "
-        val msg = if (minutes < 15) {
+        val msg = if (minutes < 10) {
             "${p}tu es sur $app depuis $minutes minutes. Il y a mieux à faire 🙂"
         } else {
             "${p}ça fait $minutes minutes que tu es sur $app. Tu mérites mieux que ça ✋"

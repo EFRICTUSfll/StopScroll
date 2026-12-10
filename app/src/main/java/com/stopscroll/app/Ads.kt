@@ -16,6 +16,8 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.interstitial.InterstitialAd
+import com.google.android.gms.ads.interstitial.InterstitialAdLoadCallback
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 
@@ -34,17 +36,29 @@ object Ads {
     // --- IDs de TEST Google (à remplacer par les tiens) ---
     const val REWARDED_UNIT = "ca-app-pub-3940256099942544/5224354917"
     const val BANNER_UNIT = "ca-app-pub-3940256099942544/9214589741"
+    const val INTERSTITIAL_UNIT = "ca-app-pub-3940256099942544/1033173712"
+
+    /** Délai minimum entre deux pubs plein écran quand on change d'onglet. */
+    const val INTERSTITIAL_COOLDOWN_MS = 3 * 60_000L
 
     private var rewarded: RewardedAd? = null
     private var loading = false
     private var started = false
 
+    private var interstitial: InterstitialAd? = null
+    private var loadingInterstitial = false
+    private var lastInterstitialAt = 0L
+
     fun init(ctx: Context) {
         if (!ENABLED || started) return
         started = true
+        lastInterstitialAt = System.currentTimeMillis()   // pas de pub dès l'ouverture
         val app = ctx.applicationContext
         MobileAds.initialize(app) {
-            Handler(Looper.getMainLooper()).post { loadRewarded(app) }
+            Handler(Looper.getMainLooper()).post {
+                loadRewarded(app)
+                loadInterstitial(app)
+            }
         }
     }
 
@@ -94,6 +108,54 @@ object Ads {
         }
         ad.show(activity) { earned = true }
     }
+
+    // ---------------- Pub plein écran (changement d'onglet) ----------------
+
+    fun loadInterstitial(ctx: Context) {
+        if (!ENABLED || loadingInterstitial || interstitial != null) return
+        loadingInterstitial = true
+        InterstitialAd.load(
+            ctx.applicationContext,
+            INTERSTITIAL_UNIT,
+            AdRequest.Builder().build(),
+            object : InterstitialAdLoadCallback() {
+                override fun onAdLoaded(ad: InterstitialAd) {
+                    interstitial = ad
+                    loadingInterstitial = false
+                }
+
+                override fun onAdFailedToLoad(error: LoadAdError) {
+                    interstitial = null
+                    loadingInterstitial = false
+                }
+            }
+        )
+    }
+
+    /** Affiche une pub plein écran si une est prête et que le délai est passé. */
+    fun maybeShowInterstitial(activity: Activity) {
+        if (!ENABLED) return
+        val ad = interstitial
+        if (ad == null) {
+            loadInterstitial(activity)
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (now - lastInterstitialAt < INTERSTITIAL_COOLDOWN_MS) return
+        lastInterstitialAt = now
+        ad.fullScreenContentCallback = object : FullScreenContentCallback() {
+            override fun onAdDismissedFullScreenContent() {
+                interstitial = null
+                loadInterstitial(activity)
+            }
+
+            override fun onAdFailedToShowFullScreenContent(error: AdError) {
+                interstitial = null
+                loadInterstitial(activity)
+            }
+        }
+        ad.show(activity)
+    }
 }
 
 fun Context.findActivity(): Activity? {
@@ -105,7 +167,7 @@ fun Context.findActivity(): Activity? {
     return null
 }
 
-/** Bannière en bas de l'accueil. */
+/** Bannière (accueil, blocage, réglages). */
 @Composable
 fun BannerAd(modifier: Modifier = Modifier) {
     if (!Ads.ENABLED) return

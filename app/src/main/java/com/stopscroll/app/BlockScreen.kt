@@ -1,5 +1,8 @@
 package com.stopscroll.app
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -19,7 +22,17 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Choix des applications à bloquer. */
+/** Attente imposée (secondes) si aucune pub n'est disponible pour retirer une app. */
+private const val REMOVE_WAIT_SECONDS = 30
+
+/**
+ * Choix des applications à bloquer.
+ *
+ * Règles :
+ *  - ajouter une app : illimité, sans pub ;
+ *  - remettre une app retirée : à tout moment, sans pub ;
+ *  - retirer une app : une pub à regarder, et 2 retraits maximum par jour.
+ */
 @Composable
 fun BlockScreen() {
     val ctx = LocalContext.current
@@ -29,6 +42,13 @@ fun BlockScreen() {
     var query by remember { mutableStateOf("") }
     var installed by remember { mutableStateOf<List<AppUsage>>(emptyList()) }
 
+    var removalsLeft by remember { mutableStateOf(Store.removalsLeft(ctx)) }
+    var pending by remember { mutableStateOf<String?>(null) }   // "app:<id>" ou "custom:<pkg>"
+    var waiting by remember { mutableStateOf(false) }
+    var waitRequest by remember { mutableStateOf(0) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    val sweep = remember { Animatable(0f) }
+
     LaunchedEffect(picking) {
         if (picking && installed.isEmpty()) {
             installed = withContext(Dispatchers.Default) {
@@ -37,19 +57,69 @@ fun BlockScreen() {
         }
     }
 
-    fun setApp(id: String, on: Boolean) {
-        ids = if (on) ids + id else ids - id
+    // ---- Ajouts : toujours libres ----
+    fun addApp(id: String) {
+        ids = ids + id
         Store.setBlockedIds(ctx, ids)
+        notice = null
     }
 
     fun addCustom(pkg: String) {
         custom = custom + pkg
         Store.setCustomBlocked(ctx, custom)
+        notice = null
     }
 
-    fun removeCustom(pkg: String) {
-        custom = custom - pkg
-        Store.setCustomBlocked(ctx, custom)
+    // ---- Retraits : pub + limite par jour ----
+    fun applyRemoval(key: String) {
+        if (key.startsWith("custom:")) {
+            custom = custom - key.removePrefix("custom:")
+            Store.setCustomBlocked(ctx, custom)
+        } else {
+            ids = ids - key.removePrefix("app:")
+            Store.setBlockedIds(ctx, ids)
+        }
+        Store.recordRemoval(ctx)
+        removalsLeft = Store.removalsLeft(ctx)
+        pending = null
+        waiting = false
+        waitRequest = 0
+    }
+
+    fun requestRemoval(key: String) {
+        waiting = false
+        waitRequest = 0
+        if (Store.removalsLeft(ctx) <= 0) {
+            pending = null
+            notice = "Limite atteinte : tu ne peux retirer que ${Store.MAX_REMOVALS_PER_DAY} apps par jour. " +
+                "Tu peux en ajouter ou en remettre autant que tu veux, et réessayer demain."
+            return
+        }
+        notice = null
+        pending = key
+    }
+
+    fun cancelRemoval() {
+        pending = null
+        waiting = false
+        waitRequest = 0
+    }
+
+    fun pendingLabel(): String {
+        val key = pending ?: return ""
+        return if (key.startsWith("custom:")) AppUsageProvider.labelOf(ctx, key.removePrefix("custom:"))
+        else BlockCatalog.apps.firstOrNull { it.id == key.removePrefix("app:") }?.name ?: ""
+    }
+
+    // Sans pub disponible : compte à rebours de 30 s, puis le retrait est validé
+    LaunchedEffect(waitRequest) {
+        if (waitRequest > 0) {
+            waiting = true
+            sweep.snapTo(0f)
+            sweep.animateTo(1f, tween(REMOVE_WAIT_SECONDS * 1000, easing = LinearEasing))
+            pending?.let { applyRemoval(it) }
+            waiting = false
+        }
     }
 
     Column(
@@ -70,9 +140,94 @@ fun BlockScreen() {
             )
         }
 
+        // ----- Règles + compteur de retraits -----
+        GlassCard(Modifier.fillMaxWidth().staggerIn(1), padding = 14.dp) {
+            Text(
+                "Retraits aujourd'hui : ${Store.MAX_REMOVALS_PER_DAY - removalsLeft} / ${Store.MAX_REMOVALS_PER_DAY}",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Ajouter une app : illimité. La remettre : gratuit, sans pub, à tout moment. " +
+                    "La retirer : une pub, et ${Store.MAX_REMOVALS_PER_DAY} fois par jour maximum.",
+                fontSize = 12.sp,
+                color = TextSoft
+            )
+        }
+
+        // ----- Message de limite -----
+        notice?.let {
+            GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Text(it, fontSize = 13.sp, color = GlassGold)
+            }
+        }
+
+        // ----- Confirmation d'un retrait (pub) -----
+        if (pending != null) {
+            GlassCard(Modifier.fillMaxWidth()) {
+                if (!waiting) {
+                    Text("Débloquer ${pendingLabel()} ?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Regarde une pub pour retirer cette app du blocage. Respire, et demande-toi " +
+                            "si tu en as vraiment besoin. Il te reste $removalsLeft retrait(s) aujourd'hui.",
+                        fontSize = 13.sp,
+                        color = TextSoft
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    GlassButton(
+                        text = "📺  Regarder la pub pour débloquer",
+                        onClick = {
+                            val act = ctx.findActivity()
+                            if (act != null && Ads.rewardedReady()) {
+                                Ads.showRewarded(act) { earned ->
+                                    if (earned) pending?.let { applyRemoval(it) }
+                                }
+                            } else {
+                                Ads.loadRewarded(ctx)   // pour la prochaine fois
+                                waitRequest += 1        // sinon : 30 s d'attente
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton(
+                        text = "Annuler",
+                        onClick = { cancelRemoval() },
+                        primary = false,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(18.dp)
+                    ) {
+                        CountdownRing(progress = { sweep.value }, totalSeconds = REMOVE_WAIT_SECONDS)
+                        Column {
+                            Text("Patiente…", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Aucune pub disponible : l'app sera débloquée dans un instant. " +
+                                    "Reste sur cet écran, ou annule.",
+                                fontSize = 13.sp,
+                                color = TextSoft
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            GlassButton(
+                                text = "Annuler",
+                                onClick = { cancelRemoval() },
+                                primary = false,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         BlockCatalog.apps.forEachIndexed { i, app ->
             val on = app.id in ids
-            GlassCard(Modifier.fillMaxWidth().staggerIn(minOf(i + 1, 8)), padding = 14.dp) {
+            GlassCard(Modifier.fillMaxWidth().staggerIn(minOf(i + 2, 8)), padding = 14.dp) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -86,7 +241,9 @@ fun BlockScreen() {
                         Text(app.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                         Text(app.description, fontSize = 12.sp, color = TextSoft)
                     }
-                    GlassSwitch(on) { setApp(app.id, it) }
+                    GlassSwitch(on) { checked ->
+                        if (checked) addApp(app.id) else requestRemoval("app:${app.id}")
+                    }
                 }
             }
         }
@@ -121,7 +278,7 @@ fun BlockScreen() {
                         "✕",
                         color = TextSoft,
                         fontSize = 18.sp,
-                        modifier = Modifier.pressable { removeCustom(pkg) }.padding(8.dp)
+                        modifier = Modifier.pressable { requestRemoval("custom:$pkg") }.padding(8.dp)
                     )
                 }
             }
@@ -189,5 +346,8 @@ fun BlockScreen() {
                 color = TextSoft
             )
         }
+
+        // ----- Pub (bannière) -----
+        if (Ads.ENABLED) BannerAd()
     }
 }

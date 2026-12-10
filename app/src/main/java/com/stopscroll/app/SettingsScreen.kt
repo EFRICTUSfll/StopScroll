@@ -27,6 +27,7 @@ fun SettingsScreen() {
     val ctx = LocalContext.current
     var name by remember { mutableStateOf(Store.getName(ctx)) }
     var mode by remember { mutableStateOf(Store.getMode(ctx).ifBlank { Modes.FOCUS }) }
+    var consciousLeftMs by remember { mutableStateOf(Store.consciousRemainingMs(ctx)) }
     var diagOn by remember { mutableStateOf(Store.diagEnabled(ctx)) }
     var diagLines by remember { mutableStateOf(Store.getDiag(ctx).lines().count { it.isNotBlank() }) }
     var copied by remember { mutableStateOf(false) }
@@ -38,9 +39,19 @@ fun SettingsScreen() {
     val sweep = remember { Animatable(0f) }
 
     fun finishSwitch() {
+        Store.setMode(ctx, Modes.CONSCIOUS)   // démarre les 15 minutes
         mode = Modes.CONSCIOUS
-        Store.setMode(ctx, Modes.CONSCIOUS)
+        consciousLeftMs = Store.consciousRemainingMs(ctx)
         gate = 0
+    }
+
+    // Le mode conscient s'arrête tout seul après 15 min : on suit l'état en direct
+    LaunchedEffect(Unit) {
+        while (true) {
+            mode = Store.getMode(ctx).ifBlank { Modes.FOCUS }
+            consciousLeftMs = Store.consciousRemainingMs(ctx)
+            delay(2000)
+        }
     }
 
     // Sans pub disponible : compte à rebours de 30 s, puis le changement est validé
@@ -59,6 +70,15 @@ fun SettingsScreen() {
             copied = false
         }
     }
+
+    val consciousDescription =
+        if (mode == Modes.CONSCIOUS && consciousLeftMs > 0L) {
+            val left = ((consciousLeftMs + 59_999L) / 60_000L).toInt()
+            "Aucun blocage. Retour automatique au focus dans $left min. Rappels à 5 et 10 min."
+        } else {
+            "Aucun blocage pendant ${Store.CONSCIOUS_MINUTES} min (après une pub), puis retour automatique au " +
+                "focus. Rappels à 5 et 10 min."
+        }
 
     Column(
         Modifier
@@ -94,7 +114,7 @@ fun SettingsScreen() {
             ModeOption(
                 emoji = "🧘",
                 title = "Mode conscient",
-                description = "Aucun blocage. Rappel après 5 min sur tes apps ciblées, puis à 25 min.",
+                description = consciousDescription,
                 selected = mode == Modes.CONSCIOUS,
                 onClick = {
                     // Quitter le focus demande un effort : une longue pub
@@ -109,7 +129,8 @@ fun SettingsScreen() {
                     Text("Désactiver le blocage ?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
                         "Pour passer en mode conscient, regarde une pub de 20 à 30 secondes. " +
-                            "Respire, et demande-toi si tu en as vraiment besoin.",
+                            "Le mode conscient dure ${Store.CONSCIOUS_MINUTES} minutes, puis le focus " +
+                            "revient tout seul (et bloque l'app où tu es si elle est choisie).",
                         fontSize = 13.sp,
                         color = TextSoft
                     )
@@ -265,6 +286,9 @@ fun SettingsScreen() {
                 )
             }
         }
+
+        // ----- Pub (bannière) -----
+        if (Ads.ENABLED) BannerAd()
     }
 }
 

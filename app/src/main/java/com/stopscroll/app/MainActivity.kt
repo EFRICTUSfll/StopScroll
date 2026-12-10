@@ -80,6 +80,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MainApp(refreshKey: Int) {
+    val ctx = LocalContext.current
     var tab by remember { mutableStateOf(0) }
 
     Box(Modifier.fillMaxSize()) {
@@ -98,7 +99,13 @@ fun MainApp(refreshKey: Int) {
         }
         GlassTabBar(
             selected = tab,
-            onSelect = { tab = it },
+            onSelect = { newTab ->
+                if (newTab != tab) {
+                    // Pub plein écran de temps en temps quand on change d'onglet
+                    ctx.findActivity()?.let { Ads.maybeShowInterstitial(it) }
+                    tab = newTab
+                }
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
