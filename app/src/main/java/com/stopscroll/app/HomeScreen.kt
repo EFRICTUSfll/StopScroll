@@ -44,7 +44,8 @@ import kotlin.math.roundToInt
 fun HomeScreen(refreshKey: Int) {
     val ctx = LocalContext.current
     val name = remember(refreshKey) { Store.getName(ctx) }
-    val mode = remember(refreshKey) { Store.getMode(ctx).ifBlank { Modes.FOCUS } }
+    var mode by remember(refreshKey) { mutableStateOf(Store.getMode(ctx).ifBlank { Modes.FOCUS }) }
+    var consciousLeftMs by remember(refreshKey) { mutableStateOf(Store.consciousRemainingMs(ctx)) }
     val hasUsage = remember(refreshKey) { UsageStatsHelper.hasPermission(ctx) }
     val blockerOn = remember(refreshKey) { UsageStatsHelper.isAccessibilityEnabled(ctx) }
     val todayBlocks = remember(refreshKey) { BlockStats.today(ctx) }
@@ -55,6 +56,15 @@ fun HomeScreen(refreshKey: Int) {
     var usage by remember { mutableStateOf<UsageSnapshot?>(null) }
     val selectedApps = remember(refreshKey) { BlockCatalog.selectedApps(ctx) }
     val targetPkgs = remember(refreshKey) { BlockCatalog.load(ctx).fullPackages }
+
+    // Le mode conscient s'arrête tout seul après 15 min : on suit l'état en direct
+    LaunchedEffect(refreshKey) {
+        while (true) {
+            mode = Store.getMode(ctx).ifBlank { Modes.FOCUS }
+            consciousLeftMs = Store.consciousRemainingMs(ctx)
+            delay(3000)
+        }
+    }
 
     // Moyenne + bilan : calculés dès l'autorisation, historique conservé jour par jour
     LaunchedEffect(hasUsage, refreshKey) {
@@ -166,11 +176,16 @@ fun HomeScreen(refreshKey: Int) {
                 val tiktokMs = usage?.perPackage
                     ?.filterKeys { it in targetPkgs }
                     ?.values?.sum() ?: 0L
+                val leftMin = ((consciousLeftMs + 59_999L) / 60_000L).toInt()
                 GlassCard(Modifier.weight(1f).fillMaxHeight()) {
                     GlassCircle(48.dp, intensity = 1.4f) { Text("🧘", fontSize = 22.sp) }
                     Spacer(Modifier.weight(1f))
                     Text("Mode conscient", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Rappel à 5 min, puis à 25 min sur tes apps ciblées", fontSize = 12.sp, color = TextSoft)
+                    Text(
+                        "Retour au focus dans $leftMin min • rappels à 5 et 10 min",
+                        fontSize = 12.sp,
+                        color = TextSoft
+                    )
                 }
                 GlassCard(Modifier.weight(1f).fillMaxHeight()) {
                     Text("Apps ciblées aujourd'hui", fontSize = 13.sp, color = TextSoft)
