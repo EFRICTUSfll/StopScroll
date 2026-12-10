@@ -9,14 +9,11 @@ import android.view.accessibility.AccessibilityNodeInfo
 class BlockerService : AccessibilityService() {
 
     companion object {
-        // Délai minimum entre deux notifications (le blocage reste immédiat)
         const val NOTIF_COOLDOWN_MS = 30_000L
-
-        // Mode conscient (15 min max) : rappels après 5 min puis 10 min sur une app entièrement ciblée
         const val CONSCIOUS_FIRST_MS = 5 * 60_000L
         const val CONSCIOUS_SECOND_MS = 10 * 60_000L
-        const val CONSCIOUS_CHECK_MS = 10_000L      // fréquence de vérification
-        const val SESSION_GRACE_MS = 2 * 60_000L    // pause tolérée avant de remettre à zéro
+        const val CONSCIOUS_CHECK_MS = 10_000L
+        const val SESSION_GRACE_MS = 2 * 60_000L
 
         const val INSTAGRAM = "com.instagram.android"
         const val SNAPCHAT = "com.snapchat.android"
@@ -29,7 +26,6 @@ class BlockerService : AccessibilityService() {
     private var lastDiagTime = 0L
     private var lastScanTime = 0L
 
-    // Configuration lue dans les réglages (rafraîchie toutes les 3 s)
     private var cfg: BlockConfig? = null
     private var cfgAt = 0L
 
@@ -43,13 +39,12 @@ class BlockerService : AccessibilityService() {
         return fresh
     }
 
-    // Suivi de session (mode conscient)
     private val handler = Handler(Looper.getMainLooper())
     private var sessionPkg: String? = null
     private var sessionStart = 0L
     private var sessionLastSeen = 0L
     private var sent5 = false
-    private var sent25 = false   // (2e rappel, à 10 min)
+    private var sent25 = false
 
     private val tick = object : Runnable {
         override fun run() {
@@ -57,7 +52,6 @@ class BlockerService : AccessibilityService() {
                 checkConscious()
                 ReportScheduler.sendIfDue(this@BlockerService)
             } catch (e: Exception) {
-                // on ne plante jamais le service
             }
             handler.postDelayed(this, CONSCIOUS_CHECK_MS)
         }
@@ -85,9 +79,8 @@ class BlockerService : AccessibilityService() {
         sent25 = false
     }
 
-    /** Les 15 minutes sont écoulées : retour au focus, et on bloque l'app en cours si elle est ciblée. */
     private fun onConsciousEnded() {
-        Notifier.send(this, Notifier.ID_CONSCIOUS, "Le mode conscient est terminé : retour au mode focus 🎯")
+        Notifier.send(this, Notifier.ID_CONSCIOUS, "Le mode conscient est terminé. Retour au mode focus.")
         if (UsageStatsHelper.hasPermission(this)) {
             val fg = AppUsageProvider.currentForeground(this)
             if (fg != null && fg in config().fullPackages) block(goHome = true)
@@ -95,7 +88,7 @@ class BlockerService : AccessibilityService() {
     }
 
     private fun checkConscious() {
-        val mode = Store.getMode(this)   // repasse tout seul en focus après 15 min
+        val mode = Store.getMode(this)
         if (Store.consumeReverted(this)) {
             resetSession()
             onConsciousEnded()
@@ -139,25 +132,28 @@ class BlockerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
         val c = config()
-        if (pkg !in c.watched) return                         // app non choisie : on ignore
-        if (Store.getMode(this) == Modes.CONSCIOUS) return    // aucun blocage en mode conscient (15 min max)
-        if (Store.isUnlocked(this)) return                    // pause active
+        if (pkg !in c.watched) return
+        if (Store.getMode(this) == Modes.CONSCIOUS) return
+        if (Store.isUnlocked(this)) return
 
         when {
             pkg in c.fullPackages -> block(goHome = true)
-            pkg == INSTAGRAM && c.instagram -> handleInstagram(event)
+            pkg == INSTAGRAM && c.instagram -> handleInstagram(event, c.instagramStories)
             pkg == SNAPCHAT && c.snapSpotlight -> handleSnap()
             pkg == YOUTUBE && c.youtubeShorts -> handleYoutube()
             pkg == FACEBOOK && c.facebookReels -> handleFacebook()
         }
     }
 
-    private fun handleInstagram(event: AccessibilityEvent) {
+    /**
+     * Instagram : seuls l'onglet Reels de la barre du bas et le défilement dans le lecteur
+     * de Reels sont bloqués. Messages, profils, recherche et fil restent accessibles.
+     * (Avant, l'onglet « Reels » d'un profil ou de la recherche déclenchait le blocage.)
+     */
+    private fun handleInstagram(event: AccessibilityEvent, stories: Boolean) {
         val root = rootInActiveWindow ?: return
-
         if (Store.diagEnabled(this)) recordDiag(root)
 
-        // 1) Scroll dans le lecteur de reels plein écran (ex. reel reçu en message) → bloque
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val src = event.source?.viewIdResourceName ?: ""
             if (src.endsWith("clips_viewer_view_pager")) {
@@ -166,8 +162,13 @@ class BlockerService : AccessibilityService() {
             }
         }
 
-        // 2) Onglet Reels sélectionné → bloque. Fil d'actu et messages restent libres.
-        if (root.isReelsTabSelected()) block(goHome = false)
+        if (root.isReelsTabSelected(inTabBar = false)) {
+            block(goHome = false)
+            return
+        }
+
+        // Stories (expérimental) : dans Instagram, le lecteur de stories s'appelle « reel_viewer »
+        if (stories && shouldScan() && root.isStoryViewer()) block(goHome = false)
     }
 
     private fun handleSnap() {
@@ -191,7 +192,6 @@ class BlockerService : AccessibilityService() {
         if (root.isFacebookReelsTab()) block(goHome = false)
     }
 
-    /** Évite de parcourir l'écran à chaque micro-événement (batterie). */
     private fun shouldScan(): Boolean {
         val now = System.currentTimeMillis()
         if (now - lastScanTime < 400) return false
@@ -215,19 +215,34 @@ class BlockerService : AccessibilityService() {
 
     // ---------------- Détection ----------------
 
-    private fun AccessibilityNodeInfo.isReelsTabSelected(depth: Int = 0): Boolean {
+    /** Onglet Reels de la barre de navigation du bas uniquement (visible et sélectionné). */
+    private fun AccessibilityNodeInfo.isReelsTabSelected(inTabBar: Boolean, depth: Int = 0): Boolean {
         if (depth > 25) return false
         val id = viewIdResourceName ?: ""
-        val desc = contentDescription?.toString()?.trim()?.lowercase() ?: ""
-        if (isSelected && (id.endsWith("clips_tab") || desc == "reels" || desc == "reel")) return true
+        val bar = inTabBar || id.contains("tab_bar") || id.contains("bottom_navigation")
+        if (isSelected && isVisibleToUser) {
+            if (id.endsWith("clips_tab")) return true
+            val desc = contentDescription?.toString()?.trim()?.lowercase() ?: ""
+            if (bar && (desc == "reels" || desc == "reel")) return true
+        }
         for (i in 0 until childCount) {
             val child = getChild(i) ?: continue
-            if (child.isReelsTabSelected(depth + 1)) return true
+            if (child.isReelsTabSelected(bar, depth + 1)) return true
         }
         return false
     }
 
-    /** YouTube : lecteur Shorts visible ou onglet Shorts sélectionné. */
+    private fun AccessibilityNodeInfo.isStoryViewer(depth: Int = 0): Boolean {
+        if (depth > 12) return false
+        val id = viewIdResourceName ?: ""
+        if (isVisibleToUser && id.contains("reel_viewer")) return true
+        for (i in 0 until childCount) {
+            val child = getChild(i) ?: continue
+            if (child.isStoryViewer(depth + 1)) return true
+        }
+        return false
+    }
+
     private fun AccessibilityNodeInfo.isShortsSurface(depth: Int = 0): Boolean {
         if (depth > 25) return false
         val id = viewIdResourceName ?: ""
@@ -243,7 +258,6 @@ class BlockerService : AccessibilityService() {
         return false
     }
 
-    /** Facebook : onglet Reels sélectionné. */
     private fun AccessibilityNodeInfo.isFacebookReelsTab(depth: Int = 0): Boolean {
         if (depth > 25) return false
         val desc = contentDescription?.toString()?.trim()?.lowercase() ?: ""
@@ -261,7 +275,6 @@ class BlockerService : AccessibilityService() {
         val now = System.currentTimeMillis()
         if (now - lastDiagTime < 1500) return
         lastDiagTime = now
-
         val seen = Store.getDiag(this).lines().filter { it.isNotBlank() }.toMutableList()
         collectDiag(root, seen, 0)
         Store.setDiag(this, seen.joinToString("\n"))
