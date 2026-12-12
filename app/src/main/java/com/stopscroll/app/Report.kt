@@ -11,16 +11,16 @@ import java.util.Calendar
 import kotlin.math.roundToInt
 
 data class ScreenReport(
-    val avgMs: Long,
-    val prevAvgMs: Long?,
-    val changePct: Int?,
-    val baselineMs: Long,
-    val sincePct: Int?,
+    val avgMs: Long,            // moyenne par jour sur 7 jours
+    val prevAvgMs: Long?,       // moyenne des 7 jours d'avant (null = pas assez de données)
+    val changePct: Int?,        // variation vs semaine dernière (négatif = mieux)
+    val baselineMs: Long,       // moyenne de départ (0 = pas encore connue)
+    val sincePct: Int?,         // variation depuis le début
     val daysCounted: Int,
     val todayMs: Long,
-    val streak: Int,
-    val goalMin: Int,
-    val yesterdayMs: Long? = null
+    val yesterdayMs: Long?,     // temps d'écran d'hier (null = inconnu)
+    val streak: Int,            // jours d'affilée sous l'objectif
+    val goalMin: Int
 )
 
 /** Historique du temps d'écran jour par jour, conservé par l'app. */
@@ -34,6 +34,7 @@ object ScreenHistory {
         return if (v > 0) v else null
     }
 
+    /** Récupère les jours passés (au 1er lancement) et met à jour aujourd'hui. */
     fun refresh(ctx: Context) {
         if (!UsageStatsHelper.hasPermission(ctx)) return
         val prefs = p(ctx)
@@ -63,6 +64,10 @@ object ScreenHistory {
         return n
     }
 
+    /**
+     * includeToday : la journée en cours compte dans la moyenne (le soir, elle est presque complète).
+     * Le matin, on l'ignore pour ne pas fausser la moyenne.
+     */
     fun report(ctx: Context, includeToday: Boolean = LocalTime.now().hour >= 18): ScreenReport? {
         val today = LocalDate.now()
         fun window(from: Int) = (from..from + 6).mapNotNull { value(ctx, today.minusDays(it.toLong())) }
@@ -80,6 +85,7 @@ object ScreenHistory {
         val prevAvg = if (prev.size >= 3) prev.sum() / prev.size else null
         val pct = prevAvg?.let { ((avg - it) * 100.0 / it).roundToInt() }
 
+        // moyenne de départ : fixée une fois, dès qu'on a au moins 3 jours de données
         var base = Store.baselineMs(ctx)
         if (base <= 0L && cur.size >= 3) {
             base = avg
@@ -96,50 +102,53 @@ object ScreenHistory {
             sincePct = since,
             daysCounted = cur.size,
             todayMs = value(ctx, today) ?: 0L,
+            yesterdayMs = value(ctx, today.minusDays(1)),
             streak = streak(ctx, goalMin * 60_000L),
-            goalMin = goalMin,
-            yesterdayMs = value(ctx, today.minusDays(1))
+            goalMin = goalMin
         )
     }
 }
 
 object ReportMessages {
     /**
-     * Bilan du soir : temps d'écran du jour, en % de l'objectif, comparé à hier.
-     * Ex. : « Aujourd'hui tu as passé 2 h 10 sur ton téléphone, soit 72 % de ton objectif (3 h 00).
-     * C'est 15 % de moins qu'hier. Tu es bien sous ton objectif. »
+     * Bilan du soir : où tu en es par rapport à ton objectif, et par rapport à hier.
+     * Exemple : « Tu as passé 2 h 10 sur ton téléphone aujourd'hui, soit 72 % de ton objectif
+     * (3 h 00). Objectif respecté. C'est 12 % de moins qu'hier. »
      */
     fun evening(ctx: Context, r: ScreenReport): String {
         val name = Store.getName(ctx)
-        val todayMin = (r.todayMs / 60_000L).toInt()
-        val goal = r.goalMin.coerceAtLeast(1)
-        val pctGoal = (todayMin * 100.0 / goal).roundToInt()
-
+        val p = if (name.isBlank()) "" else "$name, "
         val sb = StringBuilder()
-        sb.append(if (name.isBlank()) "Aujourd'hui" else "$name, aujourd'hui")
-        sb.append(" tu as passé ${formatMinutes(todayMin)} sur ton téléphone, soit $pctGoal % de ton objectif (${formatMinutes(goal)}).")
 
-        val y = r.yesterdayMs
-        if (y != null && y > 0) {
-            val d = ((r.todayMs - y) * 100.0 / y).roundToInt()
+        if (r.todayMs > 0L) {
+            val goalMs = r.goalMin * 60_000L
+            val pct = if (goalMs > 0L) (r.todayMs * 100 / goalMs).toInt() else 0
+            sb.append("${p}tu as passé ${formatMinutes((r.todayMs / 60_000L).toInt())} sur ton téléphone aujourd'hui, ")
+            sb.append("soit $pct % de ton objectif (${formatMinutes(r.goalMin)}). ")
             sb.append(
                 when {
-                    d < 0 -> " C'est ${-d} % de moins qu'hier."
-                    d > 0 -> " C'est $d % de plus qu'hier."
-                    else -> " C'est autant qu'hier."
+                    pct <= 100 -> "Objectif respecté. "
+                    pct <= 120 -> "Tu en es proche. "
+                    else -> "Tu dépasses ton objectif de ${pct - 100} %. "
                 }
             )
+            val y = r.yesterdayMs
+            if (y != null && y > 0L) {
+                val d = ((r.todayMs - y) * 100.0 / y).roundToInt()
+                sb.append(
+                    when {
+                        d < 0 -> "C'est ${-d} % de moins qu'hier. "
+                        d > 0 -> "C'est $d % de plus qu'hier. "
+                        else -> "C'est identique à hier. "
+                    }
+                )
+            }
+        } else {
+            sb.append("${p}ta moyenne est de ${formatMinutes((r.avgMs / 60_000L).toInt())} par jour. ")
         }
 
-        sb.append(
-            when {
-                pctGoal <= 80 -> " Tu es bien sous ton objectif."
-                pctGoal <= 100 -> " Tu restes dans ton objectif, de justesse."
-                pctGoal <= 125 -> " Tu as légèrement dépassé, tu en es proche."
-                else -> " Objectif dépassé. Demain, on recommence."
-            }
-        )
-        return sb.toString()
+        if (r.streak >= 2) sb.append("${r.streak} jours de suite sous ton objectif.")
+        return sb.toString().trim().replaceFirstChar { it.uppercase() }
     }
 }
 
@@ -159,6 +168,7 @@ object ReportScheduler {
         set(Calendar.MILLISECOND, 0)
     }
 
+    /** Programme le prochain bilan à l'heure choisie (21 h par défaut). */
     fun schedule(ctx: Context) {
         val c = todayAt(Store.reportHour(ctx))
         if (c.timeInMillis <= System.currentTimeMillis()) c.add(Calendar.DAY_OF_YEAR, 1)
@@ -166,6 +176,7 @@ object ReportScheduler {
         am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, c.timeInMillis, pending(ctx))
     }
 
+    /** Envoie le bilan s'il est l'heure et qu'il n'a pas encore été envoyé aujourd'hui. */
     fun sendIfDue(ctx: Context) {
         val today = LocalDate.now().toString()
         if (Store.lastReportDate(ctx) == today) return
@@ -173,6 +184,7 @@ object ReportScheduler {
         if (sendNow(ctx)) Store.setLastReportDate(ctx, today)
     }
 
+    /** Envoie le bilan tout de suite (aussi utilisé par le bouton « Tester »). */
     fun sendNow(ctx: Context): Boolean {
         if (!UsageStatsHelper.hasPermission(ctx)) return false
         ScreenHistory.refresh(ctx)
@@ -187,6 +199,7 @@ class ReportReceiver : BroadcastReceiver() {
         try {
             ReportScheduler.sendIfDue(context)
         } catch (e: Exception) {
+            // jamais de crash
         }
         ReportScheduler.schedule(context)
     }

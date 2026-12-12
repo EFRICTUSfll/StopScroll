@@ -28,18 +28,25 @@ import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
  * Ils affichent de fausses pubs (sans te faire gagner d'argent mais sans risque).
  * Pour gagner de l'argent, remplace-les par TES IDs AdMob (voir le guide), et dans
  * AndroidManifest.xml remplace aussi l'APPLICATION_ID.
+ *
+ * Les pubs restent légères : bannières + pub récompensée uniquement quand on veut débloquer
+ * quelque chose. Les apps concurrentes sont critiquées surtout pour leurs pubs trop nombreuses,
+ * donc la pub plein écran au changement d'onglet est désactivée par défaut.
  */
 object Ads {
     /** Mets false pour couper toutes les pubs d'un coup. */
     const val ENABLED = true
+
+    /** Pub plein écran quand on change d'onglet (désactivée : trop intrusive). */
+    const val INTERSTITIAL_ENABLED = false
 
     // --- IDs de TEST Google (à remplacer par les tiens) ---
     const val REWARDED_UNIT = "ca-app-pub-3940256099942544/5224354917"
     const val BANNER_UNIT = "ca-app-pub-3940256099942544/9214589741"
     const val INTERSTITIAL_UNIT = "ca-app-pub-3940256099942544/1033173712"
 
-    /** Délai minimum entre deux pubs plein écran quand on change d'onglet. */
-    const val INTERSTITIAL_COOLDOWN_MS = 3 * 60_000L
+    /** Délai minimum entre deux pubs plein écran. */
+    const val INTERSTITIAL_COOLDOWN_MS = 10 * 60_000L
 
     private var rewarded: RewardedAd? = null
     private var loading = false
@@ -57,7 +64,7 @@ object Ads {
         MobileAds.initialize(app) {
             Handler(Looper.getMainLooper()).post {
                 loadRewarded(app)
-                loadInterstitial(app)
+                if (INTERSTITIAL_ENABLED) loadInterstitial(app)
             }
         }
     }
@@ -109,10 +116,10 @@ object Ads {
         ad.show(activity) { earned = true }
     }
 
-    // ---------------- Pub plein écran (changement d'onglet) ----------------
+    // ---------------- Pub plein écran (désactivée par défaut) ----------------
 
     fun loadInterstitial(ctx: Context) {
-        if (!ENABLED || loadingInterstitial || interstitial != null) return
+        if (!ENABLED || !INTERSTITIAL_ENABLED || loadingInterstitial || interstitial != null) return
         loadingInterstitial = true
         InterstitialAd.load(
             ctx.applicationContext,
@@ -132,9 +139,9 @@ object Ads {
         )
     }
 
-    /** Affiche une pub plein écran si une est prête et que le délai est passé. */
+    /** Affiche une pub plein écran si c'est activé, qu'une est prête et que le délai est passé. */
     fun maybeShowInterstitial(activity: Activity) {
-        if (!ENABLED) return
+        if (!ENABLED || !INTERSTITIAL_ENABLED) return
         val ad = interstitial
         if (ad == null) {
             loadInterstitial(activity)

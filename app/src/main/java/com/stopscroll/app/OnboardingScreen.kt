@@ -75,7 +75,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
             modifier = Modifier.staggerIn(1)
         )
         Text(
-            "Libère du temps pour ce qui compte : ton projet, ton business, ta vie.",
+            "Passe moins de temps sur ton téléphone et plus sur ce qui compte pour toi.",
             color = TextSoft,
             fontSize = 16.sp,
             modifier = Modifier.staggerIn(2)
@@ -123,14 +123,13 @@ fun ModeScreen(onDone: () -> Unit) {
             modifier = Modifier.staggerIn(0)
         )
         Text(
-            "Tu pourras en changer à tout moment dans les réglages.",
+            "Tu pourras en changer dans les réglages.",
             color = TextSoft,
             fontSize = 15.sp,
             modifier = Modifier.staggerIn(1)
         )
         Spacer(Modifier.height(4.dp))
         ModeOption(
-            emoji = "🎯",
             title = "Mode focus",
             description = "Les apps que tu choisis sont bloquées. Les messages restent libres.",
             selected = selected == Modes.FOCUS,
@@ -138,18 +137,73 @@ fun ModeScreen(onDone: () -> Unit) {
             modifier = Modifier.staggerIn(2)
         )
         ModeOption(
-            emoji = "🧘",
             title = "Mode conscient",
-            description = "Aucun blocage. Un rappel après 5 min sur tes apps ciblées, puis à 25 min.",
+            description = "Aucun blocage pendant ${Store.CONSCIOUS_MINUTES} min, puis retour automatique au focus. " +
+                "Un rappel à 5 et 10 min sur tes apps ciblées.",
             selected = selected == Modes.CONSCIOUS,
             onClick = { selected = Modes.CONSCIOUS },
             modifier = Modifier.staggerIn(3)
         )
         Spacer(Modifier.height(4.dp))
         GlassButton(
-            text = "Commencer",
+            text = "Continuer",
             onClick = {
                 Store.setMode(ctx, selected)
+                onDone()
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .staggerIn(4)
+        )
+    }
+}
+
+/** Étape 3 : l'objectif de temps d'écran par jour. */
+@Composable
+fun GoalScreen(onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    var goal by remember { mutableStateOf(Store.goalMinutes(ctx)) }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)
+    ) {
+        Text(
+            "Ton objectif",
+            fontSize = 34.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.5).sp,
+            modifier = Modifier.staggerIn(0)
+        )
+        Text(
+            "Combien de temps par jour veux-tu passer sur ton téléphone ? Chaque soir, tu reçois " +
+                "où tu en es par rapport à cet objectif et par rapport à la veille.",
+            color = TextSoft,
+            fontSize = 15.sp,
+            modifier = Modifier.staggerIn(1)
+        )
+        Spacer(Modifier.height(4.dp))
+        GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {
+            Stepper(
+                text = formatMinutes(goal) + " / jour",
+                onMinus = { goal = (goal - 15).coerceAtLeast(30) },
+                onPlus = { goal = (goal + 15).coerceAtMost(720) }
+            )
+        }
+        Text(
+            "Tu pourras le modifier dans les réglages.",
+            color = TextSoft,
+            fontSize = 13.sp,
+            modifier = Modifier.staggerIn(3)
+        )
+        GlassButton(
+            text = "Commencer",
+            onClick = {
+                Store.setGoalMinutes(ctx, goal)
                 onDone()
             },
             modifier = Modifier
@@ -162,7 +216,6 @@ fun ModeScreen(onDone: () -> Unit) {
 /** Carte de choix de mode (utilisée à l'accueil et dans les réglages). */
 @Composable
 fun ModeOption(
-    emoji: String,
     title: String,
     description: String,
     selected: Boolean,
@@ -184,7 +237,6 @@ fun ModeOption(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        GlassCircle(52.dp, intensity = 1.2f) { Text(emoji, fontSize = 24.sp) }
         Column(Modifier.weight(1f)) {
             Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
             Text(description, fontSize = 13.sp, color = TextSoft)

@@ -52,7 +52,8 @@ class MainActivity : ComponentActivity() {
                     val ctx = LocalContext.current
                     var hasName by remember { mutableStateOf(Store.getName(ctx).isNotBlank()) }
                     var hasMode by remember { mutableStateOf(Store.getMode(ctx).isNotBlank()) }
-                    val stage = if (!hasName) 0 else if (!hasMode) 1 else 2
+                    var hasGoal by remember { mutableStateOf(Store.hasGoal(ctx)) }
+                    val stage = if (!hasName) 0 else if (!hasMode) 1 else if (!hasGoal) 2 else 3
                     GlassBackground {
                         Crossfade(
                             targetState = stage,
@@ -63,6 +64,7 @@ class MainActivity : ComponentActivity() {
                             when (st) {
                                 0 -> OnboardingScreen { hasName = true }
                                 1 -> ModeScreen { hasMode = true }
+                                2 -> GoalScreen { hasGoal = true }
                                 else -> MainApp(refreshKey)
                             }
                         }
@@ -101,7 +103,7 @@ fun MainApp(refreshKey: Int) {
             selected = tab,
             onSelect = { newTab ->
                 if (newTab != tab) {
-                    // Pub plein écran de temps en temps quand on change d'onglet
+                    // Pub plein écran désactivée par défaut (voir Ads.INTERSTITIAL_ENABLED)
                     ctx.findActivity()?.let { Ads.maybeShowInterstitial(it) }
                     tab = newTab
                 }
@@ -114,10 +116,10 @@ fun MainApp(refreshKey: Int) {
     }
 }
 
-/** Barre d'onglets flottante en verre, avec une pastille qui glisse. */
+/** Barre d'onglets flottante en verre, avec une pastille qui glisse. Texte seul, sans icônes. */
 @Composable
 fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val items = listOf("🏠" to "Accueil", "🛡️" to "Blocage", "🎯" to "Projets", "⚙️" to "Réglages")
+    val items = listOf("Accueil", "Blocage", "Projets", "Réglages")
     val pos = animateFloatAsState(
         targetValue = selected.toFloat(),
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
@@ -127,9 +129,9 @@ fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mod
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
-            .height(68.dp)
+            .height(56.dp)
             .glass(RoundedCornerShape(50), intensity = 1.2f)
-            .padding(6.dp)
+            .padding(5.dp)
     ) {
         val itemW = maxWidth / items.size
         Box(
@@ -140,19 +142,17 @@ fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mod
                 .glass(RoundedCornerShape(50), intensity = 2.0f)
         )
         Row(Modifier.fillMaxSize()) {
-            items.forEachIndexed { i, (icon, label) ->
-                Column(
+            items.forEachIndexed { i, label ->
+                Box(
                     Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .pressable { onSelect(i) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(icon, fontSize = 20.sp)
                     Text(
                         label,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (i == selected) Color.White else TextSoft
                     )

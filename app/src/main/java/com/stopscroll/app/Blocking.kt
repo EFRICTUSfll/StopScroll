@@ -2,84 +2,62 @@ package com.stopscroll.app
 
 import android.content.Context
 
-/** Type de détection possible pour une app. */
+/** Type de blocage appliqué à une app. */
 enum class Rule { INSTAGRAM, SNAP_SPOTLIGHT, YOUTUBE_SHORTS, FACEBOOK_REELS, FULL }
-
-/** Niveau de blocage choisi par l'utilisateur. */
-enum class Level { FULL, PARTIAL, PARTIAL_STORIES }
 
 data class BlockableApp(
     val id: String,
     val name: String,
     val packages: Set<String>,
     val rule: Rule,
-    /** Nom de la partie bloquée en mode partiel (null = seul le blocage complet existe). */
-    val partialLabel: String? = null,
-    /** Ce qui reste libre en mode partiel. */
-    val partialKeeps: String = "",
-    val supportsStories: Boolean = false,
-    val level: Level = Level.FULL
-) {
-    val emoji: String get() = ""
-    val levels: List<Level>
-        get() = when {
-            partialLabel == null -> listOf(Level.FULL)
-            supportsStories -> listOf(Level.PARTIAL, Level.PARTIAL_STORIES, Level.FULL)
-            else -> listOf(Level.PARTIAL, Level.FULL)
-        }
-
-    fun levelName(l: Level): String = when (l) {
-        Level.FULL -> "Toute l'app"
-        Level.PARTIAL -> "$partialLabel"
-        Level.PARTIAL_STORIES -> "$partialLabel + stories"
-    }
-
-    val description: String
-        get() = when (level) {
-            Level.FULL -> BlockCatalog.FULL_TEXT
-            Level.PARTIAL -> "$partialLabel bloqués. $partialKeeps"
-            Level.PARTIAL_STORIES -> "$partialLabel et stories bloqués (expérimental). Messages, profils et recherche libres."
-        }
-}
+    val description: String,
+    /** Nom de la partie bloquée quand on ne bloque pas l'app entière (Reels, Shorts…). */
+    val partialName: String? = null
+)
 
 /** Configuration de blocage, lue par le service (mise en cache). */
 class BlockConfig(
     val fullPackages: Set<String>,
     val instagram: Boolean,
-    val instagramStories: Boolean,
     val snapSpotlight: Boolean,
     val youtubeShorts: Boolean,
     val facebookReels: Boolean,
+    /** Apps du téléphone dont on bloque seulement une section : paquet → nom de l'onglet. */
+    val sections: Map<String, String>,
     val watched: Set<String>
 )
 
 object BlockCatalog {
 
-    const val FULL_TEXT = "Application entièrement bloquée."
+    const val FULL_TEXT = "Application entièrement bloquée"
 
     val apps = listOf(
         BlockableApp(
             "instagram", "Instagram", setOf("com.instagram.android"), Rule.INSTAGRAM,
-            "Reels", "Messages, profils, recherche et fil restent libres.", supportsStories = true
+            "Reels bloqués. Messages, profils, recherche et fil restent libres.", "Reels"
         ),
-        BlockableApp("tiktok", "TikTok", setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"), Rule.FULL),
+        BlockableApp(
+            "tiktok", "TikTok",
+            setOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill"), Rule.FULL, FULL_TEXT
+        ),
         BlockableApp(
             "snapchat", "Snapchat", setOf("com.snapchat.android"), Rule.SNAP_SPOTLIGHT,
-            "Spotlight", "Chats et snaps restent libres."
+            "Spotlight bloqué. Chats et snaps restent libres.", "Spotlight"
         ),
         BlockableApp(
             "youtube", "YouTube", setOf("com.google.android.youtube"), Rule.YOUTUBE_SHORTS,
-            "Shorts", "Les vidéos classiques restent libres."
+            "Shorts bloqués. Vidéos normales libres.", "Shorts"
         ),
         BlockableApp(
             "facebook", "Facebook", setOf("com.facebook.katana"), Rule.FACEBOOK_REELS,
-            "Reels", "Le fil reste libre."
+            "Reels bloqués. Fil d'actualité libre (Messenger n'est pas touché).", "Reels"
         ),
-        BlockableApp("x", "X", setOf("com.twitter.android"), Rule.FULL),
-        BlockableApp("reddit", "Reddit", setOf("com.reddit.frontpage"), Rule.FULL),
-        BlockableApp("pinterest", "Pinterest", setOf("com.pinterest"), Rule.FULL)
+        BlockableApp("x", "X (Twitter)", setOf("com.twitter.android"), Rule.FULL, FULL_TEXT),
+        BlockableApp("reddit", "Reddit", setOf("com.reddit.frontpage"), Rule.FULL, FULL_TEXT),
+        BlockableApp("pinterest", "Pinterest", setOf("com.pinterest"), Rule.FULL, FULL_TEXT)
     )
 
+    /** Choix par défaut = comportement des versions précédentes. */
     val DEFAULT_IDS = setOf("instagram", "tiktok")
 
     private val PROTECTED = listOf(
@@ -87,43 +65,69 @@ object BlockCatalog {
         "com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer"
     )
 
+    /** Apps qu'on ne laisse jamais bloquer (sinon on ne pourrait plus désactiver le service). */
     fun isProtected(pkg: String, ctx: Context): Boolean =
         pkg == ctx.packageName || PROTECTED.any { pkg.startsWith(it) }
 
-    /** App du catalogue correspondant à un paquet installé (pour l'ajout depuis le téléphone). */
-    fun catalogFor(pkg: String): BlockableApp? = apps.firstOrNull { pkg in it.packages }
-
-    fun withLevel(ctx: Context, app: BlockableApp): BlockableApp {
-        val def = if (app.partialLabel != null) Level.PARTIAL else Level.FULL
-        val lvl = Store.blockLevel(ctx, app.id) ?: def
-        return app.copy(level = if (lvl in app.levels) lvl else def)
-    }
-
     fun selectedApps(ctx: Context): List<BlockableApp> {
         val ids = Store.blockedIds(ctx)
-        val fromCatalog = apps.filter { it.id in ids }.map { withLevel(ctx, it) }
+        val fromCatalog = apps.filter { it.id in ids }
         val custom = Store.customBlocked(ctx).map {
-            BlockableApp("custom:$it", AppUsageProvider.labelOf(ctx, it), setOf(it), Rule.FULL)
+            BlockableApp("custom:$it", AppUsageProvider.labelOf(ctx, it), setOf(it), Rule.FULL, FULL_TEXT)
         }
         return fromCatalog + custom
     }
 
+    /** Texte court décrivant ce qui est bloqué pour cette app (accueil). */
+    fun describe(ctx: Context, app: BlockableApp): String {
+        if (app.id.startsWith("custom:")) {
+            val kw = Store.sectionKeyword(ctx, app.packages.first())
+            return if (kw.isBlank()) FULL_TEXT else "Section « $kw » bloquée"
+        }
+        val partial = app.partialName
+        return if (partial != null && !Store.isFullBlock(ctx, app.id)) "$partial bloqués" else FULL_TEXT
+    }
+
     fun load(ctx: Context): BlockConfig {
-        val sel = selectedApps(ctx)
+        val ids = Store.blockedIds(ctx)
         val full = HashSet<String>()
         val watched = HashSet<String>()
-        sel.forEach {
-            watched.addAll(it.packages)
-            if (it.level == Level.FULL) full.addAll(it.packages)
+        val sections = HashMap<String, String>()
+        var instagram = false
+        var snap = false
+        var youtube = false
+        var facebook = false
+
+        for (app in apps) {
+            if (app.id !in ids) continue
+            watched.addAll(app.packages)
+            val partial = app.rule != Rule.FULL && !Store.isFullBlock(ctx, app.id)
+            if (!partial) {
+                full.addAll(app.packages)
+            } else {
+                when (app.rule) {
+                    Rule.INSTAGRAM -> instagram = true
+                    Rule.SNAP_SPOTLIGHT -> snap = true
+                    Rule.YOUTUBE_SHORTS -> youtube = true
+                    Rule.FACEBOOK_REELS -> facebook = true
+                    Rule.FULL -> full.addAll(app.packages)
+                }
+            }
         }
-        fun partial(r: Rule) = sel.any { it.rule == r && it.level != Level.FULL }
+
+        for (pkg in Store.customBlocked(ctx)) {
+            watched.add(pkg)
+            val kw = Store.sectionKeyword(ctx, pkg)
+            if (kw.isBlank()) full.add(pkg) else sections[pkg] = kw
+        }
+
         return BlockConfig(
             fullPackages = full,
-            instagram = partial(Rule.INSTAGRAM),
-            instagramStories = sel.any { it.rule == Rule.INSTAGRAM && it.level == Level.PARTIAL_STORIES },
-            snapSpotlight = partial(Rule.SNAP_SPOTLIGHT),
-            youtubeShorts = partial(Rule.YOUTUBE_SHORTS),
-            facebookReels = partial(Rule.FACEBOOK_REELS),
+            instagram = instagram,
+            snapSpotlight = snap,
+            youtubeShorts = youtube,
+            facebookReels = facebook,
+            sections = sections,
             watched = watched
         )
     }

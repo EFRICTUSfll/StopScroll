@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 /** Attente imposée (secondes) si aucune pub n'est disponible pour quitter le mode focus. */
-private const val MODE_WAIT_SECONDS = 30
+private const val MODE_WAIT_SECONDS = 20
 
 @Composable
 fun SettingsScreen() {
@@ -54,7 +54,7 @@ fun SettingsScreen() {
         }
     }
 
-    // Sans pub disponible : compte à rebours de 30 s, puis le changement est validé
+    // Sans pub disponible : compte à rebours, puis le changement est validé
     LaunchedEffect(waitRequest) {
         if (waitRequest > 0) {
             gate = 2
@@ -100,7 +100,6 @@ fun SettingsScreen() {
         Column(Modifier.staggerIn(1), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Mode", fontSize = 13.sp, color = TextSoft)
             ModeOption(
-                emoji = "🎯",
                 title = "Mode focus",
                 description = "Les apps choisies sont bloquées. Les messages restent libres.",
                 selected = mode == Modes.FOCUS,
@@ -112,12 +111,11 @@ fun SettingsScreen() {
                 }
             )
             ModeOption(
-                emoji = "🧘",
                 title = "Mode conscient",
                 description = consciousDescription,
                 selected = mode == Modes.CONSCIOUS,
                 onClick = {
-                    // Quitter le focus demande un effort : une longue pub
+                    // Quitter le focus demande un effort : une pub après un délai de réflexion
                     if (mode != Modes.CONSCIOUS && gate == 0) gate = 1
                 }
             )
@@ -128,22 +126,23 @@ fun SettingsScreen() {
                 if (gate == 1) {
                     Text("Désactiver le blocage ?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Pour passer en mode conscient, regarde une pub de 20 à 30 secondes. " +
-                            "Le mode conscient dure ${Store.CONSCIOUS_MINUTES} minutes, puis le focus " +
-                            "revient tout seul (et bloque l'app où tu es si elle est choisie).",
+                        "Le mode conscient dure ${Store.CONSCIOUS_MINUTES} minutes, puis le focus revient " +
+                            "tout seul (et bloque l'app où tu es si elle est choisie). " +
+                            "Un délai de $MIN_FRICTION_SECONDS secondes s'applique avant la pub.",
                         fontSize = 13.sp,
                         color = TextSoft
                     )
                     Spacer(Modifier.height(14.dp))
-                    GlassButton(
-                        text = "📺  Regarder la pub",
+                    ReflectButton(
+                        text = "Regarder la pub",
+                        seconds = MIN_FRICTION_SECONDS,
                         onClick = {
                             val act = ctx.findActivity()
                             if (act != null && Ads.rewardedReady()) {
                                 Ads.showRewarded(act) { earned -> if (earned) finishSwitch() }
                             } else {
                                 Ads.loadRewarded(ctx)   // pour la prochaine fois
-                                waitRequest += 1        // sinon : 30 s d'attente
+                                waitRequest += 1        // sinon : attente supplémentaire
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
@@ -165,7 +164,8 @@ fun SettingsScreen() {
                         Column {
                             Text("Patiente…", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Le blocage se désactive dans un instant. Reste sur cet écran, ou reviens au focus.",
+                                "Aucune pub disponible : le blocage se désactive dans un instant. " +
+                                    "Reste sur cet écran, ou reviens au focus.",
                                 fontSize = 13.sp,
                                 color = TextSoft
                             )
@@ -191,7 +191,7 @@ fun SettingsScreen() {
         GlassCard(Modifier.fillMaxWidth().staggerIn(3)) {
             Text("Objectif quotidien", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Chaque jour sous cet objectif prolonge ta série 🔥",
+                "Temps d'écran maximum que tu vises par jour. Ton bilan du soir s'appuie dessus.",
                 fontSize = 12.sp,
                 color = TextSoft
             )
@@ -212,7 +212,8 @@ fun SettingsScreen() {
         GlassCard(Modifier.fillMaxWidth().staggerIn(3)) {
             Text("Bilan du soir", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Text(
-                "Chaque soir : ta moyenne par jour et la comparaison avec la semaine dernière.",
+                "Chaque soir : ton temps d'écran du jour, où tu en es par rapport à ton objectif, " +
+                    "et la comparaison avec hier.",
                 fontSize = 12.sp,
                 color = TextSoft
             )
@@ -232,7 +233,7 @@ fun SettingsScreen() {
             )
             Spacer(Modifier.height(10.dp))
             GlassButton(
-                text = if (tested) "Envoyé ✓" else "Tester la notification",
+                text = if (tested) "Envoyé" else "Tester la notification",
                 onClick = { tested = ReportScheduler.sendNow(ctx) },
                 primary = false,
                 modifier = Modifier.fillMaxWidth()
@@ -267,7 +268,7 @@ fun SettingsScreen() {
                     modifier = Modifier.weight(1f)
                 )
                 GlassButton(
-                    text = if (copied) "Copié ✓" else "Copier",
+                    text = if (copied) "Copié" else "Copier",
                     onClick = {
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         cm.setPrimaryClip(ClipData.newPlainText("diagnostic", Store.getDiag(ctx)))
@@ -293,7 +294,7 @@ fun SettingsScreen() {
 }
 
 @Composable
-private fun Stepper(text: String, onMinus: () -> Unit, onPlus: () -> Unit) {
+internal fun Stepper(text: String, onMinus: () -> Unit, onPlus: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         GlassButton(text = "−", onClick = onMinus, primary = false, modifier = Modifier.width(72.dp))
         Text(
