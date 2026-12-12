@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -14,70 +13,52 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val REMOVE_WAIT_SECONDS = 30
-
-/** Vraie icône de l'app installée ; à défaut, son initiale. */
-@Composable
-fun AppIcon(packages: Set<String>, label: String, size: Dp) {
-    val ctx = LocalContext.current
-    val icon = remember(packages) {
-        packages.firstNotNullOfOrNull { runCatching { AppUsageProvider.iconOf(ctx, it) }.getOrNull() }
-    }
-    if (icon != null) {
-        Image(
-            bitmap = icon,
-            contentDescription = label,
-            modifier = Modifier.size(size).clip(RoundedCornerShape(size * 0.28f))
-        )
-    } else {
-        GlassCircle(size) {
-            Text(label.take(1).uppercase(), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-private fun strictness(l: Level) = when (l) {
-    Level.PARTIAL -> 0
-    Level.PARTIAL_STORIES -> 1
-    Level.FULL -> 2
-}
+/** Attente imposée (secondes) si aucune pub n'est disponible pour retirer une app. */
+private const val REMOVE_WAIT_SECONDS = 20
 
 /**
- * Choix des applications à bloquer et du niveau de blocage.
- *  - ajouter une app ou durcir un blocage : libre ;
- *  - retirer une app ou assouplir un blocage : une pub, 2 fois par jour maximum.
+ * Choix des applications à bloquer.
+ *
+ * Règles :
+ *  - ajouter une app : illimité, sans pub ;
+ *  - remettre une app retirée : à tout moment, sans pub ;
+ *  - retirer une app : un délai de réflexion puis une pub, et 2 retraits maximum par jour.
+ *
+ * Pour chaque app on choisit ce qui est bloqué : l'application entière, ou seulement
+ * la partie qui fait scroller (Reels, Shorts, Spotlight, ou une section choisie).
  */
 @Composable
 fun BlockScreen() {
     val ctx = LocalContext.current
     var ids by remember { mutableStateOf(Store.blockedIds(ctx)) }
     var custom by remember { mutableStateOf(Store.customBlocked(ctx)) }
-    var levels by remember {
-        mutableStateOf(BlockCatalog.apps.associate { it.id to BlockCatalog.withLevel(ctx, it).level })
-    }
+    var version by remember { mutableStateOf(0) }
     var picking by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var installed by remember { mutableStateOf<List<AppUsage>>(emptyList()) }
-    val installedCatalog = remember {
-        BlockCatalog.apps.filter { app ->
-            app.packages.any { pkg ->
-                runCatching { ctx.packageManager.getApplicationInfo(pkg, 0); true }.getOrDefault(false)
-            }
-        }.map { it.id }.toSet()
+
+    val sectionText = remember {
+        mutableStateMapOf<String, String>().apply {
+            Store.customBlocked(ctx).forEach { put(it, Store.sectionKeyword(ctx, it)) }
+        }
     }
+    val sectionOn = remember {
+        mutableStateMapOf<String, Boolean>().apply {
+            Store.customBlocked(ctx).forEach { put(it, Store.sectionKeyword(ctx, it).isNotBlank()) }
+        }
+    }
+    val fullSet = remember(version, ids) { ids.filter { Store.isFullBlock(ctx, it) }.toSet() }
 
     var removalsLeft by remember { mutableStateOf(Store.removalsLeft(ctx)) }
-    var pending by remember { mutableStateOf<String?>(null) }   // "app:<id>", "custom:<pkg>", "level:<id>:<LEVEL>"
+    var pending by remember { mutableStateOf<String?>(null) }   // "app:<id>" ou "custom:<pkg>"
     var waiting by remember { mutableStateOf(false) }
     var waitRequest by remember { mutableStateOf(0) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -91,34 +72,44 @@ fun BlockScreen() {
         }
     }
 
+    // ---- Ajouts : toujours libres ----
     fun addApp(id: String) {
         ids = ids + id
         Store.setBlockedIds(ctx, ids)
         notice = null
     }
 
-    fun addCustom(pkg: String) {
-        custom = custom + pkg
-        Store.setCustomBlocked(ctx, custom)
-        notice = null
+    fun addFromPhone(pkg: String) {
+        val known = BlockCatalog.apps.firstOrNull { pkg in it.packages }
+        if (known != null) {
+            addApp(known.id)   // app connue : on garde le choix Reels / application entière
+        } else {
+            custom = custom + pkg
+            Store.setCustomBlocked(ctx, custom)
+            sectionText[pkg] = Store.sectionKeyword(ctx, pkg)
+            sectionOn[pkg] = Store.sectionKeyword(ctx, pkg).isNotBlank()
+            notice = null
+        }
     }
 
+    fun setFull(id: String, full: Boolean) {
+        Store.setFullBlock(ctx, id, full)
+        version += 1
+    }
+
+    fun setSectionMode(pkg: String, on: Boolean) {
+        sectionOn[pkg] = on
+        Store.setSectionKeyword(ctx, pkg, if (on) (sectionText[pkg] ?: "") else "")
+    }
+
+    // ---- Retraits : délai + pub + limite par jour ----
     fun applyRemoval(key: String) {
-        when {
-            key.startsWith("custom:") -> {
-                custom = custom - key.removePrefix("custom:")
-                Store.setCustomBlocked(ctx, custom)
-            }
-            key.startsWith("level:") -> {
-                val parts = key.split(":")
-                val lvl = Level.valueOf(parts[2])
-                Store.setBlockLevel(ctx, parts[1], lvl)
-                levels = levels + (parts[1] to lvl)
-            }
-            else -> {
-                ids = ids - key.removePrefix("app:")
-                Store.setBlockedIds(ctx, ids)
-            }
+        if (key.startsWith("custom:")) {
+            custom = custom - key.removePrefix("custom:")
+            Store.setCustomBlocked(ctx, custom)
+        } else {
+            ids = ids - key.removePrefix("app:")
+            Store.setBlockedIds(ctx, ids)
         }
         Store.recordRemoval(ctx)
         removalsLeft = Store.removalsLeft(ctx)
@@ -132,23 +123,12 @@ fun BlockScreen() {
         waitRequest = 0
         if (Store.removalsLeft(ctx) <= 0) {
             pending = null
-            notice = "Limite atteinte : ${Store.MAX_REMOVALS_PER_DAY} assouplissements par jour maximum. " +
-                "Tu peux toujours ajouter ou durcir un blocage, et réessayer demain."
+            notice = "Limite atteinte : tu ne peux retirer que ${Store.MAX_REMOVALS_PER_DAY} apps par jour. " +
+                "Tu peux en ajouter ou en remettre autant que tu veux, et réessayer demain."
             return
         }
         notice = null
         pending = key
-    }
-
-    fun chooseLevel(id: String, l: Level) {
-        val cur = levels[id] ?: Level.FULL
-        if (l == cur) return
-        if (strictness(l) > strictness(cur)) {
-            Store.setBlockLevel(ctx, id, l)
-            levels = levels + (id to l)
-        } else {
-            requestRemoval("level:$id:${l.name}")
-        }
     }
 
     fun cancelRemoval() {
@@ -157,18 +137,13 @@ fun BlockScreen() {
         waitRequest = 0
     }
 
-    fun pendingTitle(): String {
+    fun pendingLabel(): String {
         val key = pending ?: return ""
-        return when {
-            key.startsWith("custom:") -> "Débloquer ${AppUsageProvider.labelOf(ctx, key.removePrefix("custom:"))} ?"
-            key.startsWith("level:") -> {
-                val app = BlockCatalog.apps.firstOrNull { it.id == key.split(":")[1] }
-                "Assouplir le blocage de ${app?.name ?: ""} ?"
-            }
-            else -> "Débloquer ${BlockCatalog.apps.firstOrNull { it.id == key.removePrefix("app:") }?.name ?: ""} ?"
-        }
+        return if (key.startsWith("custom:")) AppUsageProvider.labelOf(ctx, key.removePrefix("custom:"))
+        else BlockCatalog.apps.firstOrNull { it.id == key.removePrefix("app:") }?.name ?: ""
     }
 
+    // Sans pub disponible : compte à rebours, puis le retrait est validé
     LaunchedEffect(waitRequest) {
         if (waitRequest > 0) {
             waiting = true
@@ -178,6 +153,9 @@ fun BlockScreen() {
             waiting = false
         }
     }
+
+    val selectedCatalog = BlockCatalog.apps.filter { it.id in ids }
+    val availableCatalog = BlockCatalog.apps.filter { it.id !in ids }
 
     Column(
         Modifier
@@ -191,59 +169,66 @@ fun BlockScreen() {
         Column(Modifier.staggerIn(0)) {
             Text("Blocage", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
             Text(
-                "Pour chaque app, choisis ce qui est bloqué.",
+                "Choisis les apps et ce qui est bloqué dans chacune. Les messages restent accessibles.",
                 color = TextSoft,
                 fontSize = 15.sp
             )
         }
 
+        // ----- Règles + compteur de retraits -----
         GlassCard(Modifier.fillMaxWidth().staggerIn(1), padding = 14.dp) {
             Text(
-                "Assouplissements aujourd'hui : ${Store.MAX_REMOVALS_PER_DAY - removalsLeft} / ${Store.MAX_REMOVALS_PER_DAY}",
+                "Retraits aujourd'hui : ${Store.MAX_REMOVALS_PER_DAY - removalsLeft} / ${Store.MAX_REMOVALS_PER_DAY}",
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Ajouter une app ou bloquer davantage : libre. Retirer une app ou assouplir un blocage : " +
-                    "une pub, ${Store.MAX_REMOVALS_PER_DAY} fois par jour maximum.",
+                "Ajouter une app : illimité. La remettre : gratuit, sans pub, à tout moment. " +
+                    "La retirer : une pub, et ${Store.MAX_REMOVALS_PER_DAY} fois par jour maximum.",
                 fontSize = 12.sp,
                 color = TextSoft
             )
         }
 
+        // ----- Message de limite -----
         notice?.let {
             GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
                 Text(it, fontSize = 13.sp, color = GlassGold)
             }
         }
 
+        // ----- Confirmation d'un retrait (délai + pub) -----
         if (pending != null) {
             GlassCard(Modifier.fillMaxWidth()) {
                 if (!waiting) {
-                    Text(pendingTitle(), fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Débloquer ${pendingLabel()} ?", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "Regarde une pub pour valider. Prends le temps de te demander si tu en as vraiment " +
-                            "besoin. Il te reste $removalsLeft assouplissement(s) aujourd'hui.",
+                        "Prends un moment et demande-toi si tu en as vraiment besoin. Un délai de " +
+                            "$MIN_FRICTION_SECONDS secondes s'applique avant la pub. " +
+                            "Il te reste $removalsLeft retrait(s) aujourd'hui.",
                         fontSize = 13.sp,
                         color = TextSoft
                     )
                     Spacer(Modifier.height(14.dp))
-                    GlassButton(
-                        text = "Regarder la pub",
-                        onClick = {
-                            val act = ctx.findActivity()
-                            if (act != null && Ads.rewardedReady()) {
-                                Ads.showRewarded(act) { earned ->
-                                    if (earned) pending?.let { applyRemoval(it) }
+                    key(pending) {
+                        ReflectButton(
+                            text = "Regarder la pub pour débloquer",
+                            seconds = MIN_FRICTION_SECONDS,
+                            onClick = {
+                                val act = ctx.findActivity()
+                                if (act != null && Ads.rewardedReady()) {
+                                    Ads.showRewarded(act) { earned ->
+                                        if (earned) pending?.let { applyRemoval(it) }
+                                    }
+                                } else {
+                                    Ads.loadRewarded(ctx)   // pour la prochaine fois
+                                    waitRequest += 1        // sinon : attente supplémentaire
                                 }
-                            } else {
-                                Ads.loadRewarded(ctx)
-                                waitRequest += 1
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
                     Spacer(Modifier.height(8.dp))
                     GlassButton(
                         text = "Annuler",
@@ -259,9 +244,10 @@ fun BlockScreen() {
                     ) {
                         CountdownRing(progress = { sweep.value }, totalSeconds = REMOVE_WAIT_SECONDS)
                         Column {
-                            Text("Patiente", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Patiente…", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Aucune pub disponible : ce sera validé dans un instant. Reste sur cet écran, ou annule.",
+                                "Aucune pub disponible : l'app sera débloquée dans un instant. " +
+                                    "Reste sur cet écran, ou annule.",
                                 fontSize = 13.sp,
                                 color = TextSoft
                             )
@@ -278,74 +264,72 @@ fun BlockScreen() {
             }
         }
 
-        // ----- Apps connues : affichées si installées sur le téléphone ou déjà bloquées -----
-        BlockCatalog.apps
-            .filter { it.id in ids || it.id in installedCatalog }
-            .forEachIndexed { i, base ->
-                val on = base.id in ids
-                val app = base.copy(level = levels[base.id] ?: Level.FULL)
-                GlassCard(Modifier.fillMaxWidth().staggerIn(minOf(i + 2, 8)), padding = 14.dp) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        AppIcon(app.packages, app.name, 44.dp)
-                        Column(Modifier.weight(1f)) {
-                            Text(app.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                if (on) app.description else "Non bloquée",
-                                fontSize = 12.sp,
-                                color = TextSoft
-                            )
-                        }
-                        GlassSwitch(on) { checked ->
-                            if (checked) addApp(app.id) else requestRemoval("app:${app.id}")
-                        }
+        // ----- Apps bloquées -----
+        Text("Apps bloquées", fontSize = 13.sp, color = TextSoft, modifier = Modifier.staggerIn(2))
+
+        if (selectedCatalog.isEmpty() && custom.isEmpty()) {
+            GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Text("Aucune app bloquée pour l'instant. Ajoutes-en ci-dessous.", fontSize = 13.sp, color = TextSoft)
+            }
+        }
+
+        selectedCatalog.forEach { app ->
+            val full = app.id in fullSet
+            val partial = app.partialName
+            GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    AppIcon(app.packages, app.name, 46.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(app.name, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            if (partial != null && !full) app.description else BlockCatalog.FULL_TEXT,
+                            fontSize = 12.sp,
+                            color = TextSoft
+                        )
                     }
-                    if (on && app.levels.size > 1) {
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            app.levels.forEach { l ->
-                                val sel = l == app.level
-                                Text(
-                                    app.levelName(l),
-                                    fontSize = 12.sp,
-                                    fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                    color = if (sel) Color.White else TextSoft,
-                                    maxLines = 1,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(
-                                            if (sel) GlassBlue.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.08f)
-                                        )
-                                        .pressable { chooseLevel(app.id, l) }
-                                        .padding(horizontal = 12.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
+                    Text(
+                        "Retirer",
+                        color = TextSoft,
+                        fontSize = 13.sp,
+                        modifier = Modifier.pressable { requestRemoval("app:${app.id}") }.padding(8.dp)
+                    )
+                }
+                if (partial != null) {
+                    Spacer(Modifier.height(12.dp))
+                    SegmentedChoice(
+                        options = listOf("$partial seulement", "Application entière"),
+                        selected = if (full) 1 else 0,
+                        onSelect = { setFull(app.id, it == 1) }
+                    )
                 }
             }
-
-        // ----- Autres applications (blocage complet) -----
-        if (custom.isNotEmpty()) {
-            Text("Autres applications", fontSize = 13.sp, color = TextSoft)
         }
 
         custom.forEach { pkg ->
             val label = remember(pkg) { AppUsageProvider.labelOf(ctx, pkg) }
+            val isSection = sectionOn[pkg] == true
             GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    AppIcon(setOf(pkg), label, 44.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    AppIcon(setOf(pkg), label, 46.dp)
                     Column(Modifier.weight(1f)) {
                         Text(
                             label,
-                            fontSize = 16.sp,
+                            fontSize = 17.sp,
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Text(BlockCatalog.FULL_TEXT, fontSize = 12.sp, color = TextSoft)
+                        Text(
+                            if (isSection) "Une section est bloquée" else BlockCatalog.FULL_TEXT,
+                            fontSize = 12.sp,
+                            color = TextSoft
+                        )
                     }
                     Text(
                         "Retirer",
@@ -353,6 +337,53 @@ fun BlockScreen() {
                         fontSize = 13.sp,
                         modifier = Modifier.pressable { requestRemoval("custom:$pkg") }.padding(8.dp)
                     )
+                }
+                Spacer(Modifier.height(12.dp))
+                SegmentedChoice(
+                    options = listOf("Application entière", "Une section"),
+                    selected = if (isSection) 1 else 0,
+                    onSelect = { setSectionMode(pkg, it == 1) }
+                )
+                if (isSection) {
+                    Spacer(Modifier.height(10.dp))
+                    GlassTextField(
+                        value = sectionText[pkg] ?: "",
+                        onValueChange = {
+                            sectionText[pkg] = it
+                            Store.setSectionKeyword(ctx, pkg, it)
+                        },
+                        placeholder = "Nom de l'onglet (ex. Clips)"
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "Le blocage se déclenche quand cet onglet est affiché. Il faut que l'app le signale " +
+                            "comme sélectionné : à tester. Tant que le nom est vide, l'app est entièrement bloquée.",
+                        fontSize = 11.sp,
+                        color = TextSoft
+                    )
+                }
+            }
+        }
+
+        // ----- Ajouter -----
+        Text("Ajouter", fontSize = 13.sp, color = TextSoft)
+
+        if (availableCatalog.isNotEmpty()) {
+            GlassCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                availableCatalog.forEachIndexed { i, app ->
+                    if (i > 0) Spacer(Modifier.height(4.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .pressable { addApp(app.id) }
+                            .padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        AppIcon(app.packages, app.name, 38.dp)
+                        Text(app.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                        Text("Ajouter", fontSize = 13.sp, color = GlassBlue, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -372,27 +403,27 @@ fun BlockScreen() {
                 GlassTextField(value = query, onValueChange = { query = it }, placeholder = "Rechercher une app")
                 Spacer(Modifier.height(10.dp))
                 val shown = installed
-                    .filter { a ->
-                        val cat = BlockCatalog.catalogFor(a.pkg)
-                        val already = if (cat != null) cat.id in ids else a.pkg in custom
-                        !already && a.label.contains(query, ignoreCase = true)
+                    .filter {
+                        it.pkg !in custom &&
+                            !BlockCatalog.isProtected(it.pkg, ctx) &&
+                            BlockCatalog.apps.none { c -> c.id in ids && it.pkg in c.packages } &&
+                            it.label.contains(query, ignoreCase = true)
                     }
                     .take(40)
                 when {
                     installed.isEmpty() -> Text("Chargement…", fontSize = 13.sp, color = TextSoft)
                     shown.isEmpty() -> Text("Aucune app trouvée.", fontSize = 13.sp, color = TextSoft)
-                    else -> shown.forEachIndexed { i, a ->
+                    else -> shown.forEachIndexed { i, app ->
                         if (i > 0) Spacer(Modifier.height(4.dp))
-                        val cat = BlockCatalog.catalogFor(a.pkg)
                         Row(
                             Modifier
                                 .fillMaxWidth()
-                                .pressable { if (cat != null) addApp(cat.id) else addCustom(a.pkg) }
+                                .pressable { addFromPhone(app.pkg) }
                                 .padding(vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val icon = a.icon
+                            val icon = app.icon
                             if (icon != null) {
                                 Image(
                                     bitmap = icon,
@@ -400,19 +431,16 @@ fun BlockScreen() {
                                     modifier = Modifier.size(36.dp).clip(RoundedCornerShape(10.dp))
                                 )
                             } else {
-                                GlassCircle(36.dp) { Text(a.label.take(1).uppercase()) }
+                                GlassCircle(36.dp) { Text(app.label.take(1).uppercase()) }
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text(a.label, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (cat?.partialLabel != null) {
-                                    Text(
-                                        "Blocage complet ou ${cat.partialLabel} seulement",
-                                        fontSize = 11.sp,
-                                        color = TextSoft
-                                    )
-                                }
-                            }
-                            Text("Ajouter", fontSize = 13.sp, color = GlassBlue, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                app.label,
+                                fontSize = 15.sp,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text("Bloquer", fontSize = 13.sp, color = GlassBlue, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -421,13 +449,14 @@ fun BlockScreen() {
 
         GlassCard(Modifier.fillMaxWidth()) {
             Text(
-                "Les réglages système et le téléphone ne peuvent pas être bloqués. Le blocage des stories " +
-                    "Instagram est expérimental : il peut ne pas fonctionner selon ta version de l'app.",
+                "Les réglages système et le téléphone ne peuvent pas être bloqués. Les stories ne sont pas " +
+                    "bloquables séparément : l'app ne sait pas les distinguer de façon fiable.",
                 fontSize = 12.sp,
                 color = TextSoft
             )
         }
 
+        // ----- Pub (bannière) -----
         if (Ads.ENABLED) BannerAd()
     }
 }
