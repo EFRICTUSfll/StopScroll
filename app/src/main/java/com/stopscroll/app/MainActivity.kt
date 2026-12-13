@@ -110,7 +110,8 @@ fun MainApp(refreshKey: Int) {
             when (t) {
                 0 -> HomeScreen(homeKey)
                 1 -> BlockScreen()
-                2 -> ProjectsScreen()
+                2 -> StatsScreen(homeKey)
+                3 -> ProjectsScreen()
                 else -> SettingsScreen()
             }
         }
@@ -128,7 +129,7 @@ fun MainApp(refreshKey: Int) {
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         )
         // Divulgations et mentions légales : par-dessus tout le reste
         Overlays.current?.let { OverlayHost(it) }
@@ -170,10 +171,13 @@ private fun TabBarVeil(modifier: Modifier = Modifier) {
     )
 }
 
-/** Barre d'onglets flottante en verre, avec une pastille qui glisse. Texte seul, sans icônes. */
+/**
+ * Barre d'onglets flottante en verre, avec une pastille qui glisse. Texte seul, sans icônes.
+ * Cinq onglets : le libellé de l'écran des statistiques est abrégé (« Stats ») pour tenir sur petit écran.
+ */
 @Composable
 fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
-    val items = listOf("Accueil", "Blocage", "Projets", "Réglages")
+    val items = listOf("Accueil", "Blocage", "Stats", "Projets", "Réglages")
     val pos = animateFloatAsState(
         targetValue = selected.toFloat(),
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
@@ -181,7 +185,7 @@ fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mod
     )
     // Avec une police système très agrandie, le libellé grandit au plus de 15 % pour tenir dans la pilule
     val fontScale = LocalDensity.current.fontScale
-    val labelSize = (13f * minOf(fontScale, 1.15f) / fontScale).sp
+    val labelSize = (12f * minOf(fontScale, 1.15f) / fontScale).sp
     val pill = RoundedCornerShape(50)
 
     BoxWithConstraints(

@@ -95,26 +95,29 @@ object AppUsageProvider {
         return Scan(totals, fg, count, unlocks)
     }
 
-
-    /** Temps d'écran total d'un jour donné (mêmes filtres que l'affichage « en direct »). */
-    fun totalFor(ctx: Context, date: java.time.LocalDate): Long {
+    /**
+     * Temps passé par application un jour donné (apps lançables uniquement, sans StopScroll ni l'écran
+     * d'accueil). Le temps écran éteint n'est pas compté : SCREEN_NON_INTERACTIVE ferme la session.
+     */
+    fun perAppFor(ctx: Context, date: java.time.LocalDate): Map<String, Long> {
         val zone = java.time.ZoneId.systemDefault()
         val from = date.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val to = minOf(end, System.currentTimeMillis())
-        if (to <= from) return 0L
+        if (to <= from) return emptyMap()
         val per = scan(ctx, from, to).totals
         val pm = ctx.packageManager
         val launcher = homePackage(ctx)
-        return per.entries
-            .filter {
-                it.value >= 1000 &&
-                    it.key != ctx.packageName &&
-                    it.key != launcher &&
-                    pm.getLaunchIntentForPackage(it.key) != null
-            }
-            .sumOf { it.value }
+        return per.filter {
+            it.value >= 1000 &&
+                it.key != ctx.packageName &&
+                it.key != launcher &&
+                pm.getLaunchIntentForPackage(it.key) != null
+        }
     }
+
+    /** Temps d'écran total d'un jour donné (mêmes filtres que l'affichage « en direct »). */
+    fun totalFor(ctx: Context, date: java.time.LocalDate): Long = perAppFor(ctx, date).values.sum()
 
     /** Toutes les apps lançables installées (pour choisir quoi bloquer). */
     fun installedApps(ctx: Context): List<AppUsage> {

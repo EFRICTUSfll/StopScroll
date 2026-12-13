@@ -22,6 +22,9 @@ class BlockerService : AccessibilityService() {
         // Analyse de l'écran : au plus une fois toutes les 600 ms (batterie)
         const val SCAN_INTERVAL_MS = 600L
 
+        // Statistiques : une nouvelle ouverture d'app bloquée = au moins 1 min après la précédente
+        const val ATTEMPT_GAP_MS = 60_000L
+
         const val INSTAGRAM = "com.instagram.android"
         const val SNAPCHAT = "com.snapchat.android"
         const val YOUTUBE = "com.google.android.youtube"
@@ -32,6 +35,10 @@ class BlockerService : AccessibilityService() {
     private var lastNotifTime = 0L
     private var lastDiagTime = 0L
     private var lastScanTime = 0L
+
+    // Suivi des tentatives d'ouverture (statistiques)
+    private val lastFullEvent = HashMap<String, Long>()
+    private val pendingAttempts = HashSet<String>()
 
     // Configuration lue dans les réglages (rafraîchie toutes les 3 s)
     private var cfg: BlockConfig? = null
@@ -60,6 +67,8 @@ class BlockerService : AccessibilityService() {
             try {
                 checkConscious()
                 ReportScheduler.sendIfDue(this@BlockerService)
+                // Collecte légère des statistiques (au plus toutes les 30 min, en arrière-plan)
+                StatsStore.captureIfDue(this@BlockerService)
             } catch (e: Exception) {
                 // on ne plante jamais le service
             }
@@ -94,7 +103,9 @@ class BlockerService : AccessibilityService() {
         Notifier.send(this, Notifier.ID_CONSCIOUS, "Le mode conscient est terminé : retour au mode focus.")
         if (UsageStatsHelper.hasPermission(this)) {
             val fg = AppUsageProvider.currentForeground(this)
-            if (fg != null && fg in config().fullPackages) block(goHome = true)
+            if (fg != null && fg in config().fullPackages) {
+                block(goHome = true, pkg = fg, kind = StatKind.CONSCIOUS_END)
+            }
         }
     }
 
@@ -151,12 +162,12 @@ class BlockerService : AccessibilityService() {
         if (Store.isUnlocked(this)) return                    // pause active
 
         when {
-            pkg in c.fullPackages -> block(goHome = true)
+            pkg in c.fullPackages -> block(goHome = true, pkg = pkg, kind = StatKind.FULL)
             pkg == INSTAGRAM && c.instagram -> handleInstagram(event)
             pkg == SNAPCHAT && c.snapSpotlight -> handleSnap()
             pkg == YOUTUBE && c.youtubeShorts -> handleYoutube()
             pkg == FACEBOOK && c.facebookReels -> handleFacebook()
-            c.sections.containsKey(pkg) -> handleSection(c.sections.getValue(pkg))
+            c.sections.containsKey(pkg) -> handleSection(pkg, c.sections.getValue(pkg))
         }
     }
 
@@ -170,7 +181,7 @@ class BlockerService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val src = event.source?.viewIdResourceName ?: ""
             if (src.endsWith("clips_viewer_view_pager")) {
-                block(goHome = false)
+                block(goHome = false, pkg = INSTAGRAM, kind = StatKind.REELS)
                 return
             }
         }
@@ -180,7 +191,7 @@ class BlockerService : AccessibilityService() {
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
 
         if (root.isReelsTabSelected(resources.displayMetrics.heightPixels)) {
-            block(goHome = false) { clickInstagramFeed(root) }
+            block(goHome = false, pkg = INSTAGRAM, kind = StatKind.REELS) { clickInstagramFeed(root) }
         }
     }
 
@@ -203,28 +214,30 @@ class BlockerService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
         val spotlight = root.findAccessibilityNodeInfosByText("Spotlight").any { it.isSelected }
-        if (spotlight) block(goHome = false)
+        if (spotlight) block(goHome = false, pkg = SNAPCHAT, kind = StatKind.SPOTLIGHT)
     }
 
     private fun handleYoutube() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
-        if (root.isShortsSurface()) block(goHome = false)
+        if (root.isShortsSurface()) block(goHome = false, pkg = YOUTUBE, kind = StatKind.SHORTS)
     }
 
     private fun handleFacebook() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
-        if (root.isFacebookReelsTab()) block(goHome = false)
+        if (root.isFacebookReelsTab()) block(goHome = false, pkg = FACEBOOK, kind = StatKind.REELS)
     }
 
     /** Apps ajoutées depuis le téléphone : blocage d'une seule section (onglet) choisie par l'utilisateur. */
-    private fun handleSection(keyword: String) {
+    private fun handleSection(pkg: String, keyword: String) {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
-        if (root.hasSelectedNamed(keyword.trim().lowercase())) block(goHome = false)
+        if (root.hasSelectedNamed(keyword.trim().lowercase())) {
+            block(goHome = false, pkg = pkg, kind = StatKind.SECTION)
+        }
     }
 
     /** Évite de parcourir l'écran à chaque micro-événement (batterie). */
@@ -237,15 +250,27 @@ class BlockerService : AccessibilityService() {
 
     /**
      * Bloque : retour, accueil, ou action personnalisée (redirect) qui renvoie true si elle a réussi.
+     * pkg et kind alimentent les statistiques (blocages par app et par type).
      */
-    private fun block(goHome: Boolean, redirect: (() -> Boolean)? = null) {
+    private fun block(goHome: Boolean, pkg: String, kind: String, redirect: (() -> Boolean)? = null) {
         val now = System.currentTimeMillis()
+
+        // Tentative d'ouverture : nouvelle apparition d'une app entièrement bloquée, à plus d'une minute
+        // de la précédente. Si le délai anti-répétition ci-dessous la retient, on la garde en attente.
+        if (kind == StatKind.FULL) {
+            if (now - (lastFullEvent[pkg] ?: 0L) > ATTEMPT_GAP_MS) pendingAttempts.add(pkg)
+            lastFullEvent[pkg] = now
+        }
+
         if (now - lastBlockTime < 3000) return
         lastBlockTime = now
+
+        val attempt = kind == StatKind.FULL && pendingAttempts.remove(pkg)
 
         val done = redirect?.invoke() ?: false
         if (!done) performGlobalAction(if (goHome) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
         BlockStats.increment(this)
+        StatsStore.recordBlock(this, pkg, kind, attempt)
 
         if (now - lastNotifTime >= NOTIF_COOLDOWN_MS) {
             lastNotifTime = now
