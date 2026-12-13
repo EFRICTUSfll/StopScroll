@@ -12,6 +12,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -19,8 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -107,6 +114,8 @@ fun MainApp(refreshKey: Int) {
                 else -> SettingsScreen()
             }
         }
+        // Voile de fondu : le contenu s'efface en approchant de la barre (ne capte aucun toucher)
+        TabBarVeil(Modifier.align(Alignment.BottomCenter))
         GlassTabBar(
             selected = tab,
             onSelect = { newTab ->
@@ -126,6 +135,41 @@ fun MainApp(refreshKey: Int) {
     }
 }
 
+// ---------- Lisibilité de la barre d'onglets ----------
+// Toutes les couleurs dérivent du bas du dégradé de fond de l'app (0xFF072F6B, voir GlassBackground).
+
+/** Couche de base sous le verre : atténue fortement le contenu qui passe derrière la barre. */
+private val TabBarBase = Color(0xFF072F6B).copy(alpha = 0.72f)
+
+/** Hauteur du voile au-dessus de la zone de la barre (56 dp de barre + 2 x 14 dp de marge = 84 dp, + 24 dp). */
+private val TabBarVeilHeight = 108.dp
+
+/** Transparent en haut, couleur du fond en bas (jamais totalement opaque). */
+private val TabBarVeilBrush = Brush.verticalGradient(
+    0f to Color(0xFF072F6B).copy(alpha = 0f),
+    0.45f to Color(0xFF072F6B).copy(alpha = 0.55f),
+    1f to Color(0xFF072F6B).copy(alpha = 0.92f)
+)
+
+private val TabLabelIdle = Color.White.copy(alpha = 0.9f)
+
+/** Ombre très légère pour détacher les libellés du verre. */
+private val TabLabelStyle = TextStyle(
+    shadow = Shadow(color = Color(0x66062A5E), offset = Offset(0f, 1.5f), blurRadius = 4f)
+)
+
+@Composable
+private fun TabBarVeil(modifier: Modifier = Modifier) {
+    // Couvre aussi la zone des boutons ou du geste système, pour que le voile aille jusqu'au bas de l'écran
+    val inset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    Box(
+        modifier
+            .fillMaxWidth()
+            .height(TabBarVeilHeight + inset)
+            .background(TabBarVeilBrush)
+    )
+}
+
 /** Barre d'onglets flottante en verre, avec une pastille qui glisse. Texte seul, sans icônes. */
 @Composable
 fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
@@ -135,12 +179,18 @@ fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mod
         animationSpec = spring(dampingRatio = 0.7f, stiffness = 400f),
         label = "tabpos"
     )
+    // Avec une police système très agrandie, le libellé grandit au plus de 15 % pour tenir dans la pilule
+    val fontScale = LocalDensity.current.fontScale
+    val labelSize = (13f * minOf(fontScale, 1.15f) / fontScale).sp
+    val pill = RoundedCornerShape(50)
 
     BoxWithConstraints(
         modifier
             .fillMaxWidth()
             .height(56.dp)
-            .glass(RoundedCornerShape(50), intensity = 1.2f)
+            .clip(pill)
+            .background(TabBarBase)
+            .glass(pill, intensity = 1.2f)
             .padding(5.dp)
     ) {
         val itemW = maxWidth / items.size
@@ -149,7 +199,7 @@ fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mod
                 .offset { IntOffset((itemW.toPx() * pos.value).roundToInt(), 0) }
                 .width(itemW)
                 .fillMaxHeight()
-                .glass(RoundedCornerShape(50), intensity = 2.0f)
+                .glass(pill, intensity = 2.0f)
         )
         Row(Modifier.fillMaxSize()) {
             items.forEachIndexed { i, label ->
@@ -162,9 +212,12 @@ fun GlassTabBar(selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Mod
                 ) {
                     Text(
                         label,
-                        fontSize = 13.sp,
+                        fontSize = labelSize,
                         fontWeight = if (i == selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (i == selected) Color.White else TextSoft
+                        color = if (i == selected) Color.White else TabLabelIdle,
+                        style = TabLabelStyle,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
