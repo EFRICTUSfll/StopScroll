@@ -18,7 +18,8 @@ data class ScreenTimeProjection(
 
 object UsageStatsHelper {
 
-    fun hasPermission(ctx: Context): Boolean {
+    /** Autorisation système d'accès aux statistiques d'usage (sans tenir compte de l'accord dans l'app). */
+    fun systemHasUsagePermission(ctx: Context): Boolean {
         val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         val mode = ops.unsafeCheckOpNoThrow(
             AppOpsManager.OPSTR_GET_USAGE_STATS,
@@ -28,24 +29,45 @@ object UsageStatsHelper {
         return mode == AppOpsManager.MODE_ALLOWED
     }
 
+    /**
+     * Les statistiques ne sont lues qu'avec l'autorisation système ET l'accord explicite donné dans l'app
+     * (écran de divulgation). Sans accord, toute l'app se comporte comme si l'accès était refusé.
+     */
+    fun hasPermission(ctx: Context): Boolean = Consent.hasUsage(ctx) && systemHasUsagePermission(ctx)
+
+    /** Ouvre les réglages Android, après la divulgation si l'accord n'a pas encore été donné. */
     fun openUsageSettings(ctx: Context) {
+        if (Consent.hasUsage(ctx)) launchUsageSettings(ctx) else Overlays.show(Overlay.DISCLOSURE_USAGE)
+    }
+
+    fun launchUsageSettings(ctx: Context) {
         ctx.startActivity(
             Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
 
+    /** Ouvre les réglages d'accessibilité, après la divulgation si l'accord n'a pas encore été donné. */
     fun openAccessibilitySettings(ctx: Context) {
+        if (Consent.hasAccessibility(ctx)) launchAccessibilitySettings(ctx) else Overlays.show(Overlay.DISCLOSURE_A11Y)
+    }
+
+    fun launchAccessibilitySettings(ctx: Context) {
         ctx.startActivity(
             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         )
     }
 
-    fun isAccessibilityEnabled(ctx: Context): Boolean {
+    /** Service activé dans les réglages Android (sans tenir compte de l'accord dans l'app). */
+    fun systemAccessibilityEnabled(ctx: Context): Boolean {
         val enabled = Settings.Secure.getString(
             ctx.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
         ) ?: return false
         return enabled.split(":").any { it.contains(ctx.packageName) && it.contains("BlockerService") }
     }
+
+    /** Le blocage n'est considéré actif que si le service est activé ET que l'accord a été donné. */
+    fun isAccessibilityEnabled(ctx: Context): Boolean =
+        Consent.hasAccessibility(ctx) && systemAccessibilityEnabled(ctx)
 
     fun averageDailyHours(ctx: Context, days: Int = 7): Double {
         val usm = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager

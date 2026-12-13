@@ -143,6 +143,8 @@ class BlockerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) return
+        // Sans accord explicite (écran de divulgation), aucune analyse d'écran
+        if (!Consent.hasAccessibility(this)) return
         val c = config()
         if (pkg !in c.watched) return                         // app non choisie : on ignore
         if (Store.getMode(this) == Modes.CONSCIOUS) return    // aucun blocage en mode conscient (15 min max)
@@ -175,7 +177,7 @@ class BlockerService : AccessibilityService() {
 
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
-        if (Store.diagEnabled(this)) recordDiag(root)
+        if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
 
         if (root.isReelsTabSelected(resources.displayMetrics.heightPixels)) {
             block(goHome = false) { clickInstagramFeed(root) }
@@ -199,7 +201,7 @@ class BlockerService : AccessibilityService() {
     private fun handleSnap() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
-        if (Store.diagEnabled(this)) recordDiag(root)
+        if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
         val spotlight = root.findAccessibilityNodeInfosByText("Spotlight").any { it.isSelected }
         if (spotlight) block(goHome = false)
     }
@@ -207,14 +209,14 @@ class BlockerService : AccessibilityService() {
     private fun handleYoutube() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
-        if (Store.diagEnabled(this)) recordDiag(root)
+        if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
         if (root.isShortsSurface()) block(goHome = false)
     }
 
     private fun handleFacebook() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
-        if (Store.diagEnabled(this)) recordDiag(root)
+        if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
         if (root.isFacebookReelsTab()) block(goHome = false)
     }
 
@@ -322,7 +324,7 @@ class BlockerService : AccessibilityService() {
         return false
     }
 
-    // ---------------- Diagnostic ----------------
+    // ---------------- Diagnostic (versions de développement uniquement) ----------------
 
     private fun recordDiag(root: AccessibilityNodeInfo) {
         val now = System.currentTimeMillis()

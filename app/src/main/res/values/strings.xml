@@ -1,3 +1,3 @@
 <resources>
-    <string name="accessibility_description">StopScroll détecte quand tu ouvres les applications que tu as choisi de bloquer (Reels, TikTok, Shorts, Spotlight…) afin de t\'aider à reprendre le contrôle de ton temps. Aucune donnée n\'est collectée ni envoyée.</string>
+    <string name="accessibility_description">StopScroll repère, dans les seules apps que tu as choisies, les sections que tu veux bloquer (Reels, Shorts, Spotlight…) et te ramène en arrière. Aucun contenu n\'est lu, enregistré ni envoyé hors de ton téléphone.</string>
 </resources>

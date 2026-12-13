@@ -41,7 +41,13 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
         )
         Notifier.ensureChannels(this)
-        Ads.init(this)
+        // Le mode diagnostic n'existe pas dans la version publiée : on efface ce qui aurait pu rester
+        if (!BuildConfig.DEBUG) {
+            Store.setDiagEnabled(this, false)
+            Store.setDiag(this, "")
+        }
+        // Consentement publicitaire : aucune pub n'est lancée avant son résultat (voir AdConsent)
+        AdConsent.start(this)
         ReportScheduler.schedule(this)
         if (Build.VERSION.SDK_INT >= 33) {
             notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -84,6 +90,8 @@ class MainActivity : ComponentActivity() {
 fun MainApp(refreshKey: Int) {
     val ctx = LocalContext.current
     var tab by remember { mutableStateOf(0) }
+    // Un changement d'accord (divulgation acceptée ou retirée) force l'accueil à relire son état
+    val homeKey = refreshKey + Overlays.version
 
     Box(Modifier.fillMaxSize()) {
         Crossfade(
@@ -93,7 +101,7 @@ fun MainApp(refreshKey: Int) {
             modifier = Modifier.fillMaxSize()
         ) { t ->
             when (t) {
-                0 -> HomeScreen(refreshKey)
+                0 -> HomeScreen(homeKey)
                 1 -> BlockScreen()
                 2 -> ProjectsScreen()
                 else -> SettingsScreen()
@@ -113,6 +121,8 @@ fun MainApp(refreshKey: Int) {
                 .navigationBarsPadding()
                 .padding(horizontal = 24.dp, vertical = 14.dp)
         )
+        // Divulgations et mentions légales : par-dessus tout le reste
+        Overlays.current?.let { OverlayHost(it) }
     }
 }
 

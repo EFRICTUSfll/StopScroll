@@ -240,53 +240,59 @@ fun SettingsScreen() {
             )
         }
 
-        GlassCard(Modifier.fillMaxWidth().staggerIn(4)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Mode diagnostic", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                    Text(
-                        "Si le blocage d'une app ne réagit pas bien : active, ouvre l'app " +
-                            "(fil, messages, Reels/Shorts), reviens ici, copie et envoie le résultat.",
-                        fontSize = 12.sp,
-                        color = TextSoft
+        // ----- Diagnostic : uniquement dans les versions de développement -----
+        if (BuildConfig.DEBUG) {
+            GlassCard(Modifier.fillMaxWidth().staggerIn(4)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Mode diagnostic (développement)", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Si le blocage d'une app ne réagit pas bien : active, ouvre l'app " +
+                                "(fil, messages, Reels/Shorts), reviens ici, copie et envoie le résultat.",
+                            fontSize = 12.sp,
+                            color = TextSoft
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    GlassSwitch(diagOn) {
+                        diagOn = it
+                        Store.setDiagEnabled(ctx, it)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Text("$diagLines ligne(s) enregistrée(s)", fontSize = 12.sp, color = TextSoft)
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        text = "Actualiser",
+                        onClick = { diagLines = Store.getDiag(ctx).lines().count { it.isNotBlank() } },
+                        primary = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassButton(
+                        text = if (copied) "Copié" else "Copier",
+                        onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            cm.setPrimaryClip(ClipData.newPlainText("diagnostic", Store.getDiag(ctx)))
+                            copied = true
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassButton(
+                        text = "Effacer",
+                        onClick = {
+                            Store.setDiag(ctx, "")
+                            diagLines = 0
+                        },
+                        primary = false,
+                        modifier = Modifier.weight(1f)
                     )
                 }
-                Spacer(Modifier.width(12.dp))
-                GlassSwitch(diagOn) {
-                    diagOn = it
-                    Store.setDiagEnabled(ctx, it)
-                }
-            }
-            Spacer(Modifier.height(12.dp))
-            Text("$diagLines ligne(s) enregistrée(s)", fontSize = 12.sp, color = TextSoft)
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassButton(
-                    text = "Actualiser",
-                    onClick = { diagLines = Store.getDiag(ctx).lines().count { it.isNotBlank() } },
-                    primary = false,
-                    modifier = Modifier.weight(1f)
-                )
-                GlassButton(
-                    text = if (copied) "Copié" else "Copier",
-                    onClick = {
-                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("diagnostic", Store.getDiag(ctx)))
-                        copied = true
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                GlassButton(
-                    text = "Effacer",
-                    onClick = {
-                        Store.setDiag(ctx, "")
-                        diagLines = 0
-                    },
-                    primary = false,
-                    modifier = Modifier.weight(1f)
-                )
             }
         }
+
+        // ----- Confidentialité et légal -----
+        PrivacySection(Modifier.staggerIn(5))
 
         // ----- Pub (bannière) -----
         if (Ads.ENABLED) BannerAd()

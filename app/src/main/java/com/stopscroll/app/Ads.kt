@@ -7,6 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import com.google.android.gms.ads.AdError
@@ -24,29 +27,28 @@ import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 /**
  * Publicités AdMob.
  *
- * IMPORTANT : les identifiants ci-dessous sont des IDs de TEST fournis par Google.
- * Ils affichent de fausses pubs (sans te faire gagner d'argent mais sans risque).
- * Pour gagner de l'argent, remplace-les par TES IDs AdMob (voir le guide), et dans
- * AndroidManifest.xml remplace aussi l'APPLICATION_ID.
- *
- * Les pubs restent légères : bannières + pub récompensée uniquement quand on veut débloquer
- * quelque chose. Les apps concurrentes sont critiquées surtout pour leurs pubs trop nombreuses,
- * donc la pub plein écran au changement d'onglet est désactivée par défaut.
+ * - Les identifiants viennent de la configuration de build (BuildConfig) : identifiants de TEST de Google
+ *   en debug, identifiants réels fournis par l'environnement en release. Rien n'est écrit en dur ici.
+ * - Rien n'est initialisé ni chargé tant que le consentement publicitaire (UMP) ne l'autorise pas :
+ *   voir AdConsent. Tant que [ready] est faux, aucune demande de pub n'est envoyée.
+ * - Formats : bannières et pub récompensée (déblocages). Pub plein écran désactivée par défaut.
  */
 object Ads {
     /** Mets false pour couper toutes les pubs d'un coup. */
     const val ENABLED = true
 
-    /** Pub plein écran quand on change d'onglet (désactivée : trop intrusive). */
+    /** Pub plein écran : désactivée par défaut. */
     const val INTERSTITIAL_ENABLED = false
 
-    // --- IDs de TEST Google (à remplacer par les tiens) ---
-    const val REWARDED_UNIT = "ca-app-pub-3940256099942544/5224354917"
-    const val BANNER_UNIT = "ca-app-pub-3940256099942544/9214589741"
-    const val INTERSTITIAL_UNIT = "ca-app-pub-3940256099942544/1033173712"
+    val REWARDED_UNIT: String = BuildConfig.ADMOB_REWARDED_ID
+    val BANNER_UNIT: String = BuildConfig.ADMOB_BANNER_ID
+    val INTERSTITIAL_UNIT: String = BuildConfig.ADMOB_INTERSTITIAL_ID
 
-    /** Délai minimum entre deux pubs plein écran. */
     const val INTERSTITIAL_COOLDOWN_MS = 10 * 60_000L
+
+    /** Vrai seulement quand le consentement autorise les pubs et que le SDK est lancé. */
+    var ready by mutableStateOf(false)
+        private set
 
     private var rewarded: RewardedAd? = null
     private var loading = false
@@ -56,11 +58,17 @@ object Ads {
     private var loadingInterstitial = false
     private var lastInterstitialAt = 0L
 
+    /** À appeler uniquement quand canRequestAds() est vrai. */
     fun init(ctx: Context) {
-        if (!ENABLED || started) return
-        started = true
-        lastInterstitialAt = System.currentTimeMillis()   // pas de pub dès l'ouverture
+        if (!ENABLED) return
         val app = ctx.applicationContext
+        ready = true
+        if (started) {
+            loadRewarded(app)
+            return
+        }
+        started = true
+        lastInterstitialAt = System.currentTimeMillis()
         MobileAds.initialize(app) {
             Handler(Looper.getMainLooper()).post {
                 loadRewarded(app)
@@ -69,8 +77,15 @@ object Ads {
         }
     }
 
+    /** Le consentement n'autorise plus les pubs : on les retire. */
+    fun disable() {
+        ready = false
+        rewarded = null
+        interstitial = null
+    }
+
     fun loadRewarded(ctx: Context) {
-        if (!ENABLED || loading || rewarded != null) return
+        if (!ENABLED || !ready || loading || rewarded != null) return
         loading = true
         RewardedAd.load(
             ctx.applicationContext,
@@ -90,12 +105,12 @@ object Ads {
         )
     }
 
-    fun rewardedReady(): Boolean = ENABLED && rewarded != null
+    fun rewardedReady(): Boolean = ENABLED && ready && rewarded != null
 
     /** Affiche la pub ; onResult(true) seulement si l'utilisateur l'a regardée jusqu'au bout. */
     fun showRewarded(activity: Activity, onResult: (Boolean) -> Unit) {
         val ad = rewarded
-        if (ad == null) {
+        if (ad == null || !ready) {
             onResult(false)
             return
         }
@@ -119,7 +134,7 @@ object Ads {
     // ---------------- Pub plein écran (désactivée par défaut) ----------------
 
     fun loadInterstitial(ctx: Context) {
-        if (!ENABLED || !INTERSTITIAL_ENABLED || loadingInterstitial || interstitial != null) return
+        if (!ENABLED || !INTERSTITIAL_ENABLED || !ready || loadingInterstitial || interstitial != null) return
         loadingInterstitial = true
         InterstitialAd.load(
             ctx.applicationContext,
@@ -139,9 +154,8 @@ object Ads {
         )
     }
 
-    /** Affiche une pub plein écran si c'est activé, qu'une est prête et que le délai est passé. */
     fun maybeShowInterstitial(activity: Activity) {
-        if (!ENABLED || !INTERSTITIAL_ENABLED) return
+        if (!ENABLED || !INTERSTITIAL_ENABLED || !ready) return
         val ad = interstitial
         if (ad == null) {
             loadInterstitial(activity)
@@ -174,10 +188,10 @@ fun Context.findActivity(): Activity? {
     return null
 }
 
-/** Bannière (accueil, blocage, réglages). */
+/** Bannière : n'apparaît (et ne charge) que si le consentement autorise les pubs. */
 @Composable
 fun BannerAd(modifier: Modifier = Modifier) {
-    if (!Ads.ENABLED) return
+    if (!Ads.ENABLED || !Ads.ready) return
     AndroidView(
         modifier = modifier.fillMaxWidth(),
         factory = { c ->

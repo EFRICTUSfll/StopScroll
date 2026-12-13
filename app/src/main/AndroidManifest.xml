@@ -2,6 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
+    <!-- Audit des permissions (partie 1.6) :
+         - PACKAGE_USAGE_STATS : temps d'écran par app (accord explicite dans l'app + autorisation système)
+         - POST_NOTIFICATIONS : bilan du soir, rappels
+         - INTERNET : publicités AdMob et formulaire de consentement (ACCESS_NETWORK_STATE est ajoutée par le SDK)
+         - RECEIVE_BOOT_COMPLETED : reprogrammer le bilan après redémarrage ou mise à jour
+         Pas de QUERY_ALL_PACKAGES : la visibilité des apps passe par <queries> ci-dessous.
+         Aucune superposition, aucun service de premier plan, aucune alarme exacte. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -20,16 +27,23 @@
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="StopScroll"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
-        <!-- AdMob : ID d'application de TEST. Remplace-le par le tien (ca-app-pub-XXXX~YYYY). -->
+        <!-- AdMob : l'identifiant d'application vient de la configuration de build
+             (identifiant de test en debug, identifiant réel en release). -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-3940256099942544~3347511713" />
+            android:value="${admobAppId}" />
+        <!-- Retarde les mesures du SDK publicitaire jusqu'à l'initialisation (après le consentement) -->
+        <meta-data
+            android:name="com.google.android.gms.ads.DELAY_APP_MEASUREMENT_INIT"
+            android:value="true" />
 
         <activity
             android:name=".MainActivity"
@@ -53,14 +67,15 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
-        <!-- Bilan du soir -->
+        <!-- Bilan du soir (usage interne uniquement) -->
         <receiver
             android:name=".ReportReceiver"
             android:exported="false" />
 
+        <!-- Redémarrage et mise à jour : diffusions envoyées par le système, pas besoin d'être exporté -->
         <receiver
             android:name=".BootReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
