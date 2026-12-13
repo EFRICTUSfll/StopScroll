@@ -137,11 +137,11 @@ fun ModeScreen(onDone: () -> Unit) {
             modifier = Modifier.staggerIn(2)
         )
         ModeOption(
-            title = "Mode conscient",
-            description = "Aucun blocage pendant ${Store.CONSCIOUS_MINUTES} min, puis retour automatique au focus. " +
-                "Un rappel à 5 et 10 min sur tes apps ciblées.",
-            selected = selected == Modes.CONSCIOUS,
-            onClick = { selected = Modes.CONSCIOUS },
+            title = "Pause journalière",
+            description = "Chaque jour, un temps libre (de 30 min à 1 h 30, à régler dans les réglages) dans tes " +
+                "apps bloquées, cumulé sur toutes les apps. Ensuite, le blocage revient jusqu'au lendemain.",
+            selected = selected == Modes.DAILY,
+            onClick = { selected = Modes.DAILY },
             modifier = Modifier.staggerIn(3)
         )
         Spacer(Modifier.height(4.dp))

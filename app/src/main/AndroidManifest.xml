@@ -2,18 +2,25 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Audit des permissions (partie 1.6) :
+    <!-- Audit des permissions :
          - PACKAGE_USAGE_STATS : temps d'écran par app (accord explicite dans l'app + autorisation système)
          - POST_NOTIFICATIONS : bilan du soir, rappels
          - INTERNET : publicités AdMob et formulaire de consentement (ACCESS_NETWORK_STATE est ajoutée par le SDK)
-         - RECEIVE_BOOT_COMPLETED : reprogrammer le bilan après redémarrage ou mise à jour
+         - RECEIVE_BOOT_COMPLETED : reprogrammer le bilan et le réveil après redémarrage ou mise à jour
+         - FOREGROUND_SERVICE et FOREGROUND_SERVICE_MEDIA_PLAYBACK : jouer la sonnerie du réveil
+           (permissions « normales », accordées automatiquement)
+         - USE_FULL_SCREEN_INTENT : afficher l'écran du réveil sur un téléphone verrouillé
          Pas de QUERY_ALL_PACKAGES : la visibilité des apps passe par <queries> ci-dessous.
-         Aucune superposition, aucun service de premier plan, aucune alarme exacte. -->
+         Pas de permission d'alarme exacte : le réveil utilise setAlarmClock, qui n'en demande aucune.
+         Aucune superposition aux autres apps. -->
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS"
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <queries>
         <intent>
@@ -54,6 +61,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Écran du réveil : s'affiche même téléphone verrouillé -->
+        <activity
+            android:name=".AlarmActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
         <service
             android:name=".BlockerService"
             android:exported="false"
@@ -66,6 +82,29 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- Sonnerie du réveil (service de premier plan, uniquement pendant que le réveil sonne) -->
+        <service
+            android:name=".AlarmService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
+
+        <!-- Le réveil sonne (déclenché par AlarmManager) -->
+        <receiver
+            android:name=".AlarmReceiver"
+            android:exported="false" />
+
+        <!-- Redémarrage, mise à jour, changement d'heure ou de fuseau : reprogrammer le réveil -->
+        <receiver
+            android:name=".AlarmBootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+            </intent-filter>
+        </receiver>
 
         <!-- Bilan du soir (usage interne uniquement) -->
         <receiver

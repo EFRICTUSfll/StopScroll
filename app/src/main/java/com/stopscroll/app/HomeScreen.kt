@@ -44,11 +44,10 @@ fun HomeScreen(refreshKey: Int) {
     val ctx = LocalContext.current
     val name = remember(refreshKey) { Store.getName(ctx) }
     var mode by remember(refreshKey) { mutableStateOf(Store.getMode(ctx).ifBlank { Modes.FOCUS }) }
-    var consciousLeftMs by remember(refreshKey) { mutableStateOf(Store.consciousRemainingMs(ctx)) }
+    var wakeLeftMs by remember(refreshKey) { mutableStateOf(Store.wakeBlockRemainingMs(ctx)) }
+    var daily by remember(refreshKey) { mutableStateOf<DailyPause.State?>(null) }
     val hasUsage = remember(refreshKey) { UsageStatsHelper.hasPermission(ctx) }
     val blockerOn = remember(refreshKey) { UsageStatsHelper.isAccessibilityEnabled(ctx) }
-    val todayBlocks = remember(refreshKey) { BlockStats.today(ctx) }
-    val totalBlocks = remember(refreshKey) { BlockStats.total(ctx) }
     val week = remember(refreshKey) { BlockStats.lastDays(ctx) }
     val goalMin = remember(refreshKey) { Store.goalMinutes(ctx) }
     var projection by remember(refreshKey) { mutableStateOf<ScreenTimeProjection?>(null) }
@@ -56,12 +55,17 @@ fun HomeScreen(refreshKey: Int) {
     var usage by remember { mutableStateOf<UsageSnapshot?>(null) }
     val selectedApps = remember(refreshKey) { BlockCatalog.selectedApps(ctx) }
 
-    // Le mode conscient s'arrête tout seul après 15 min : on suit l'état en direct
-    LaunchedEffect(refreshKey) {
+    // État en direct : mode, blocage du réveil, temps libre restant de la pause journalière
+    LaunchedEffect(refreshKey, hasUsage) {
         while (true) {
             mode = Store.getMode(ctx).ifBlank { Modes.FOCUS }
-            consciousLeftMs = Store.consciousRemainingMs(ctx)
-            delay(3000)
+            wakeLeftMs = Store.wakeBlockRemainingMs(ctx)
+            daily = if (mode == Modes.DAILY && hasUsage) {
+                withContext(Dispatchers.Default) {
+                    runCatching { DailyPause.state(ctx, 4_000L) }.getOrNull()
+                }
+            } else null
+            delay(5000)
         }
     }
 
@@ -102,6 +106,14 @@ fun HomeScreen(refreshKey: Int) {
     val goalPct = if (goalMs > 0L) (todayMs * 100 / goalMs).toInt() else 0
     val goalProgress = if (goalMs > 0L) (todayMs.toFloat() / goalMs).coerceIn(0f, 1f) else 0f
 
+    val dailyState = daily
+    val subtitle = when {
+        wakeLeftMs > 0L -> "Blocage du réveil en cours : tes apps bloquées le restent."
+        mode == Modes.FOCUS -> "Mode focus : les apps choisies sont bloquées."
+        dailyState != null && dailyState.exhausted -> "Pause journalière terminée : le blocage est de retour."
+        else -> "Pause journalière : tes apps bloquées sont accessibles pour le moment."
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -115,12 +127,7 @@ fun HomeScreen(refreshKey: Int) {
         Row(Modifier.staggerIn(0), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Salut $name", fontSize = 32.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.5).sp)
-                Text(
-                    if (mode == Modes.FOCUS) "Mode focus : les apps choisies sont bloquées."
-                    else "Mode conscient : aucun blocage pour le moment.",
-                    color = TextSoft,
-                    fontSize = 15.sp
-                )
+                Text(subtitle, color = TextSoft, fontSize = 15.sp)
             }
             StatusPill(ok = !needsSetup)
         }
@@ -176,43 +183,60 @@ fun HomeScreen(refreshKey: Int) {
             }
         }
 
-        // ----- Mode + blocages du jour -----
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(140.dp)
-                .staggerIn(2),
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
-                Text("Mode", fontSize = 13.sp, color = TextSoft)
-                Spacer(Modifier.weight(1f))
+        // ----- Blocage du réveil ou pause journalière (rien en mode focus : l'espace est libéré) -----
+        if (wakeLeftMs > 0L) {
+            GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {
+                Text("Blocage du réveil", fontSize = 13.sp, color = TextSoft)
                 Text(
-                    if (mode == Modes.FOCUS) "Focus" else "Conscient",
-                    fontSize = 26.sp,
+                    "encore ${(wakeLeftMs + 59_999L) / 60_000L} min",
+                    fontSize = 30.sp,
                     fontWeight = FontWeight.SemiBold
                 )
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    if (mode == Modes.FOCUS) "${selectedApps.size} app(s) surveillée(s)"
-                    else "Retour au focus dans ${((consciousLeftMs + 59_999L) / 60_000L).toInt()} min",
+                    "Toutes tes apps bloquées le restent. La pause journalière et la pause d'urgence " +
+                        "sont indisponibles pendant ce temps.",
                     fontSize = 12.sp,
                     color = TextSoft
                 )
             }
-            GlassCard(Modifier.weight(1f).fillMaxHeight()) {
-                Text("Blocages aujourd'hui", fontSize = 13.sp, color = TextSoft)
-                Spacer(Modifier.weight(1f))
-                CountUpText(
-                    target = todayBlocks.toFloat(),
-                    format = { it.roundToInt().toString() },
-                    fontSize = 40.sp
-                )
-                Text("$totalBlocks depuis le début", fontSize = 12.sp, color = TextSoft)
+        } else if (mode == Modes.DAILY) {
+            GlassCard(Modifier.fillMaxWidth().staggerIn(2)) {
+                Text("Pause journalière", fontSize = 13.sp, color = TextSoft)
+                when {
+                    !hasUsage -> Text(
+                        "Autorise l'accès au temps d'écran pour mesurer ta pause. Sans mesure, les apps restent bloquées.",
+                        fontSize = 13.sp,
+                        color = TextSoft
+                    )
+                    dailyState == null -> Text("Chargement…", fontSize = 13.sp, color = TextSoft)
+                    else -> {
+                        Text(
+                            if (dailyState.exhausted) "Terminée" else "${formatDuration(dailyState.remainingMs)} restantes",
+                            fontSize = 30.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (dailyState.exhausted) GlassGold else Color.White
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        ProgressBar(
+                            progress = if (dailyState.allowanceMs > 0L)
+                                dailyState.usedMs.toFloat() / dailyState.allowanceMs else 1f,
+                            over = dailyState.exhausted
+                        )
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Utilisé aujourd'hui : ${formatDuration(dailyState.usedMs)} sur " +
+                                DailyPause.label(Store.dailyPauseMinutes(ctx)),
+                            fontSize = 12.sp,
+                            color = TextSoft
+                        )
+                    }
+                }
             }
         }
 
-        // ----- Urgence (mode focus uniquement) -----
-        if (mode == Modes.FOCUS) {
+        // ----- Urgence (mode focus uniquement, indisponible pendant le blocage du réveil) -----
+        if (mode == Modes.FOCUS && wakeLeftMs <= 0L) {
             Box(Modifier.staggerIn(3)) { EmergencyTile() }
         }
 

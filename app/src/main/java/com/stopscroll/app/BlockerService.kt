@@ -10,20 +10,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 class BlockerService : AccessibilityService() {
 
     companion object {
-        // Délai minimum entre deux notifications (le blocage reste immédiat)
+        // Délai minimum entre deux notifications de blocage (le blocage reste immédiat)
         const val NOTIF_COOLDOWN_MS = 30_000L
 
-        // Mode conscient (15 min max) : rappels après 5 min puis 10 min sur une app entièrement ciblée
-        const val CONSCIOUS_FIRST_MS = 5 * 60_000L
-        const val CONSCIOUS_SECOND_MS = 10 * 60_000L
-        const val CONSCIOUS_CHECK_MS = 15_000L      // fréquence de vérification (batterie)
-        const val SESSION_GRACE_MS = 2 * 60_000L    // pause tolérée avant de remettre à zéro
+        // Pause journalière : rappel après 10 min consécutives dans une app ciblée (puis à 20 min)
+        const val SESSION_REMINDER_MS = 10 * 60_000L
+        const val CHECK_MS = 15_000L                // fréquence de vérification (batterie)
+        const val SESSION_GRACE_MS = 2 * 60_000L    // pause tolérée avant de remettre la session à zéro
 
         // Analyse de l'écran : au plus une fois toutes les 600 ms (batterie)
         const val SCAN_INTERVAL_MS = 600L
-
-        // Statistiques : une nouvelle ouverture d'app bloquée = au moins 1 min après la précédente
-        const val ATTEMPT_GAP_MS = 60_000L
 
         const val INSTAGRAM = "com.instagram.android"
         const val SNAPCHAT = "com.snapchat.android"
@@ -35,10 +31,6 @@ class BlockerService : AccessibilityService() {
     private var lastNotifTime = 0L
     private var lastDiagTime = 0L
     private var lastScanTime = 0L
-
-    // Suivi des tentatives d'ouverture (statistiques)
-    private val lastFullEvent = HashMap<String, Long>()
-    private val pendingAttempts = HashSet<String>()
 
     // Configuration lue dans les réglages (rafraîchie toutes les 3 s)
     private var cfg: BlockConfig? = null
@@ -54,31 +46,31 @@ class BlockerService : AccessibilityService() {
         return fresh
     }
 
-    // Suivi de session (mode conscient)
+    // Suivi de session (pause journalière)
     private val handler = Handler(Looper.getMainLooper())
     private var sessionPkg: String? = null
     private var sessionStart = 0L
     private var sessionLastSeen = 0L
-    private var sent5 = false
-    private var sent25 = false   // (2e rappel, à 10 min)
+    private var randomAtMs = 0L
+    private var randomSent = false
+    private var reminders = 0
 
     private val tick = object : Runnable {
         override fun run() {
             try {
-                checkConscious()
+                checkDailyPause()
                 ReportScheduler.sendIfDue(this@BlockerService)
-                // Collecte légère des statistiques (au plus toutes les 30 min, en arrière-plan)
-                StatsStore.captureIfDue(this@BlockerService)
             } catch (e: Exception) {
                 // on ne plante jamais le service
             }
-            handler.postDelayed(this, CONSCIOUS_CHECK_MS)
+            handler.postDelayed(this, CHECK_MS)
         }
     }
 
     override fun onServiceConnected() {
         Notifier.ensureChannels(this)
         ReportScheduler.schedule(this)
+        AlarmScheduler.schedule(this)
         handler.removeCallbacks(tick)
         handler.post(tick)
     }
@@ -88,68 +80,69 @@ class BlockerService : AccessibilityService() {
         super.onDestroy()
     }
 
-    // ---------------- Mode conscient ----------------
+    // ---------------- Pause journalière ----------------
 
     private fun resetSession() {
         sessionPkg = null
         sessionStart = 0L
         sessionLastSeen = 0L
-        sent5 = false
-        sent25 = false
+        randomAtMs = 0L
+        randomSent = false
+        reminders = 0
     }
 
-    /** Les 15 minutes sont écoulées : retour au focus, et on bloque l'app en cours si elle est ciblée. */
-    private fun onConsciousEnded() {
-        Notifier.send(this, Notifier.ID_CONSCIOUS, "Le mode conscient est terminé : retour au mode focus.")
-        if (UsageStatsHelper.hasPermission(this)) {
-            val fg = AppUsageProvider.currentForeground(this)
-            if (fg != null && fg in config().fullPackages) {
-                block(goHome = true, pkg = fg, kind = StatKind.CONSCIOUS_END)
-            }
-        }
-    }
-
-    private fun checkConscious() {
-        val mode = Store.getMode(this)   // repasse tout seul en focus après 15 min
-        if (Store.consumeReverted(this)) {
-            resetSession()
-            onConsciousEnded()
-        }
-        if (mode != Modes.CONSCIOUS) {
+    /**
+     * Toutes les 15 s : fin du temps libre, rappel après 10 min consécutives, rappel aléatoire de
+     * l'objectif (une fois par session, entre 3 et 8 min).
+     */
+    private fun checkDailyPause() {
+        if (Store.getMode(this) != Modes.DAILY || Store.isWakeBlockActive(this) ||
+            !UsageStatsHelper.hasPermission(this)
+        ) {
             resetSession()
             return
         }
-        if (!UsageStatsHelper.hasPermission(this)) return
-
         val now = System.currentTimeMillis()
+        val state = DailyPause.state(this, maxAgeMs = 5_000L)
         val fg = AppUsageProvider.currentForeground(this)
-        val targets = config().fullPackages
+        val targets = config().watched
+
+        if (state.exhausted) {
+            DailyPause.notifyEndIfNeeded(this, state)
+            resetSession()
+            if (fg != null && fg in config().fullPackages) block(goHome = true)
+            return
+        }
 
         if (fg != null && fg in targets) {
             if (fg != sessionPkg) {
                 resetSession()
                 sessionPkg = fg
                 sessionStart = now
+                randomAtMs = (3..8).random() * 60_000L
             }
             sessionLastSeen = now
             val elapsed = now - sessionStart
-            val minutes = (elapsed / 60_000L).toInt()
             val label = AppUsageProvider.labelOf(this, fg)
 
-            if (!sent5 && elapsed >= CONSCIOUS_FIRST_MS) {
-                sent5 = true
-                Notifier.send(this, Notifier.ID_CONSCIOUS, Messages.conscious(this, minutes, label))
+            if (!randomSent && elapsed >= randomAtMs) {
+                randomSent = true
+                Notifier.send(this, DailyPause.NOTIF_SESSION, Messages.build(this))
             }
-            if (!sent25 && elapsed >= CONSCIOUS_SECOND_MS) {
-                sent25 = true
-                Notifier.send(this, Notifier.ID_CONSCIOUS, Messages.conscious(this, minutes, label))
+            if (reminders < 2 && elapsed >= SESSION_REMINDER_MS * (reminders + 1)) {
+                reminders++
+                val minutes = (elapsed / 60_000L).toInt()
+                Notifier.send(
+                    this, DailyPause.NOTIF_SESSION,
+                    Messages.sessionReminder(this, minutes, label, state.remainingMs)
+                )
             }
         } else if (sessionPkg != null && now - sessionLastSeen > SESSION_GRACE_MS) {
             resetSession()
         }
     }
 
-    // ---------------- Mode focus ----------------
+    // ---------------- Blocage ----------------
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString() ?: return
@@ -158,16 +151,30 @@ class BlockerService : AccessibilityService() {
         if (!Consent.hasAccessibility(this)) return
         val c = config()
         if (pkg !in c.watched) return                         // app non choisie : on ignore
-        if (Store.getMode(this) == Modes.CONSCIOUS) return    // aucun blocage en mode conscient (15 min max)
-        if (Store.isUnlocked(this)) return                    // pause active
+
+        // Blocage de 15 min après le réveil : toutes les apps ciblées sont bloquées entièrement,
+        // rien ne le suspend (ni pause journalière, ni pause d'urgence)
+        if (Store.isWakeBlockActive(this)) {
+            block(goHome = true)
+            return
+        }
+
+        // Pause journalière : tant que le temps libre du jour n'est pas épuisé, les apps sont accessibles
+        if (Store.getMode(this) == Modes.DAILY) {
+            val st = DailyPause.state(this)
+            if (!st.exhausted) return
+            DailyPause.notifyEndIfNeeded(this, st)
+        }
+
+        if (Store.isUnlocked(this)) return                    // pause d'urgence active
 
         when {
-            pkg in c.fullPackages -> block(goHome = true, pkg = pkg, kind = StatKind.FULL)
+            pkg in c.fullPackages -> block(goHome = true)
             pkg == INSTAGRAM && c.instagram -> handleInstagram(event)
             pkg == SNAPCHAT && c.snapSpotlight -> handleSnap()
             pkg == YOUTUBE && c.youtubeShorts -> handleYoutube()
             pkg == FACEBOOK && c.facebookReels -> handleFacebook()
-            c.sections.containsKey(pkg) -> handleSection(pkg, c.sections.getValue(pkg))
+            c.sections.containsKey(pkg) -> handleSection(c.sections.getValue(pkg))
         }
     }
 
@@ -181,7 +188,7 @@ class BlockerService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
             val src = event.source?.viewIdResourceName ?: ""
             if (src.endsWith("clips_viewer_view_pager")) {
-                block(goHome = false, pkg = INSTAGRAM, kind = StatKind.REELS)
+                block(goHome = false)
                 return
             }
         }
@@ -191,7 +198,7 @@ class BlockerService : AccessibilityService() {
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
 
         if (root.isReelsTabSelected(resources.displayMetrics.heightPixels)) {
-            block(goHome = false, pkg = INSTAGRAM, kind = StatKind.REELS) { clickInstagramFeed(root) }
+            block(goHome = false) { clickInstagramFeed(root) }
         }
     }
 
@@ -214,30 +221,28 @@ class BlockerService : AccessibilityService() {
         val root = rootInActiveWindow ?: return
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
         val spotlight = root.findAccessibilityNodeInfosByText("Spotlight").any { it.isSelected }
-        if (spotlight) block(goHome = false, pkg = SNAPCHAT, kind = StatKind.SPOTLIGHT)
+        if (spotlight) block(goHome = false)
     }
 
     private fun handleYoutube() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
-        if (root.isShortsSurface()) block(goHome = false, pkg = YOUTUBE, kind = StatKind.SHORTS)
+        if (root.isShortsSurface()) block(goHome = false)
     }
 
     private fun handleFacebook() {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
         if (BuildConfig.DEBUG && Store.diagEnabled(this)) recordDiag(root)
-        if (root.isFacebookReelsTab()) block(goHome = false, pkg = FACEBOOK, kind = StatKind.REELS)
+        if (root.isFacebookReelsTab()) block(goHome = false)
     }
 
     /** Apps ajoutées depuis le téléphone : blocage d'une seule section (onglet) choisie par l'utilisateur. */
-    private fun handleSection(pkg: String, keyword: String) {
+    private fun handleSection(keyword: String) {
         if (!shouldScan()) return
         val root = rootInActiveWindow ?: return
-        if (root.hasSelectedNamed(keyword.trim().lowercase())) {
-            block(goHome = false, pkg = pkg, kind = StatKind.SECTION)
-        }
+        if (root.hasSelectedNamed(keyword.trim().lowercase())) block(goHome = false)
     }
 
     /** Évite de parcourir l'écran à chaque micro-événement (batterie). */
@@ -250,27 +255,15 @@ class BlockerService : AccessibilityService() {
 
     /**
      * Bloque : retour, accueil, ou action personnalisée (redirect) qui renvoie true si elle a réussi.
-     * pkg et kind alimentent les statistiques (blocages par app et par type).
      */
-    private fun block(goHome: Boolean, pkg: String, kind: String, redirect: (() -> Boolean)? = null) {
+    private fun block(goHome: Boolean, redirect: (() -> Boolean)? = null) {
         val now = System.currentTimeMillis()
-
-        // Tentative d'ouverture : nouvelle apparition d'une app entièrement bloquée, à plus d'une minute
-        // de la précédente. Si le délai anti-répétition ci-dessous la retient, on la garde en attente.
-        if (kind == StatKind.FULL) {
-            if (now - (lastFullEvent[pkg] ?: 0L) > ATTEMPT_GAP_MS) pendingAttempts.add(pkg)
-            lastFullEvent[pkg] = now
-        }
-
         if (now - lastBlockTime < 3000) return
         lastBlockTime = now
-
-        val attempt = kind == StatKind.FULL && pendingAttempts.remove(pkg)
 
         val done = redirect?.invoke() ?: false
         if (!done) performGlobalAction(if (goHome) GLOBAL_ACTION_HOME else GLOBAL_ACTION_BACK)
         BlockStats.increment(this)
-        StatsStore.recordBlock(this, pkg, kind, attempt)
 
         if (now - lastNotifTime >= NOTIF_COOLDOWN_MS) {
             lastNotifTime = now

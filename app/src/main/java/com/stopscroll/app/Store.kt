@@ -9,14 +9,16 @@ data class TodoItem(val text: String, val done: Boolean)
 
 object Modes {
     const val FOCUS = "focus"
-    const val CONSCIOUS = "conscious"
+
+    /** Pause journalière : un temps libre par jour dans les apps bloquées (remplace l'ancien mode conscient). */
+    const val DAILY = "daily"
 }
 
 object Store {
     const val UNLOCK_MINUTES = 10   // durée du déblocage d'urgence
 
-    /** Durée du mode conscient : ensuite on revient automatiquement au mode focus. */
-    const val CONSCIOUS_MINUTES = 15
+    /** Durée du blocage qui suit l'arrêt du réveil. */
+    const val WAKE_BLOCK_MINUTES = 15
 
     /** Nombre maximum d'apps qu'on peut retirer de la liste de blocage par jour. */
     const val MAX_REMOVALS_PER_DAY = 2
@@ -27,49 +29,54 @@ object Store {
     fun getName(ctx: Context): String = p(ctx).getString("name", "") ?: ""
     fun setName(ctx: Context, name: String) = p(ctx).edit().putString("name", name.trim()).apply()
 
-    // ---- Mode : focus ou conscient ("" = pas encore choisi) ----
-    /**
-     * Si le mode conscient est terminé (15 min écoulées), on repasse tout seul en focus.
-     * Le service d'accessibilité est prévenu grâce à [consumeReverted].
-     */
+    // ---- Mode : focus ou pause journalière ("" = pas encore choisi) ----
     fun getMode(ctx: Context): String {
         val prefs = p(ctx)
         val m = prefs.getString("mode", "") ?: ""
-        if (m == Modes.CONSCIOUS && System.currentTimeMillis() >= prefs.getLong("conscious_until", 0L)) {
-            prefs.edit()
-                .putString("mode", Modes.FOCUS)
-                .putLong("conscious_until", 0L)
-                .putBoolean("conscious_reverted", true)
-                .apply()
-            return Modes.FOCUS
+        // Migration : l'ancien mode conscient devient la pause journalière
+        if (m == "conscious") {
+            prefs.edit().putString("mode", Modes.DAILY).apply()
+            return Modes.DAILY
         }
         return m
     }
 
-    fun setMode(ctx: Context, mode: String) {
-        val e = p(ctx).edit().putString("mode", mode)
-        if (mode == Modes.CONSCIOUS) {
-            e.putLong("conscious_until", System.currentTimeMillis() + CONSCIOUS_MINUTES * 60_000L)
-        } else {
-            e.putLong("conscious_until", 0L)
-        }
-        e.putBoolean("conscious_reverted", false)
-        e.apply()
+    fun setMode(ctx: Context, mode: String) = p(ctx).edit().putString("mode", mode).apply()
+
+    // ---- Pause journalière : durée quotidienne choisie (minutes) ----
+    val DAILY_PAUSE_OPTIONS = listOf(30, 45, 60, 90)
+
+    fun dailyPauseMinutes(ctx: Context): Int {
+        val v = p(ctx).getInt("daily_pause_min", 60)
+        return if (v in DAILY_PAUSE_OPTIONS) v else 60
     }
 
-    /** Temps restant (ms) en mode conscient, 0 si on n'y est pas. */
-    fun consciousRemainingMs(ctx: Context): Long {
-        if (getMode(ctx) != Modes.CONSCIOUS) return 0L
-        return (p(ctx).getLong("conscious_until", 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
+    fun setDailyPauseMinutes(ctx: Context, m: Int) = p(ctx).edit().putInt("daily_pause_min", m).apply()
+
+    /** Une seule notification de fin de temps libre par jour (et par durée choisie). */
+    fun dailyEndNotified(ctx: Context): String = p(ctx).getString("daily_end_notified", "") ?: ""
+    fun setDailyEndNotified(ctx: Context, key: String) = p(ctx).edit().putString("daily_end_notified", key).apply()
+
+    // ---- Réveil ----
+    fun alarmEnabled(ctx: Context): Boolean = p(ctx).getBoolean("alarm_on", false)
+    fun setAlarmEnabled(ctx: Context, on: Boolean) = p(ctx).edit().putBoolean("alarm_on", on).apply()
+    fun alarmHour(ctx: Context): Int = p(ctx).getInt("alarm_h", 7)
+    fun alarmMinute(ctx: Context): Int = p(ctx).getInt("alarm_m", 0)
+    fun setAlarmTime(ctx: Context, h: Int, m: Int) = p(ctx).edit().putInt("alarm_h", h).putInt("alarm_m", m).apply()
+
+    /** Adresse de la sonnerie choisie, "" = sonnerie d'alarme par défaut du téléphone. */
+    fun alarmSound(ctx: Context): String = p(ctx).getString("alarm_sound", "") ?: ""
+    fun setAlarmSound(ctx: Context, uri: String) = p(ctx).edit().putString("alarm_sound", uri).apply()
+
+    // ---- Blocage de 15 min après l'arrêt du réveil ----
+    fun startWakeBlock(ctx: Context) {
+        p(ctx).edit().putLong("wake_until", System.currentTimeMillis() + WAKE_BLOCK_MINUTES * 60_000L).commit()
     }
 
-    /** Vrai une seule fois après un retour automatique du conscient vers le focus. */
-    fun consumeReverted(ctx: Context): Boolean {
-        val prefs = p(ctx)
-        val r = prefs.getBoolean("conscious_reverted", false)
-        if (r) prefs.edit().putBoolean("conscious_reverted", false).apply()
-        return r
-    }
+    fun wakeBlockRemainingMs(ctx: Context): Long =
+        (p(ctx).getLong("wake_until", 0L) - System.currentTimeMillis()).coerceAtLeast(0L)
+
+    fun isWakeBlockActive(ctx: Context): Boolean = wakeBlockRemainingMs(ctx) > 0L
 
     // ---- Projets (todo) ----
     fun getTodos(ctx: Context): List<TodoItem> {
@@ -125,6 +132,7 @@ object Store {
     // ---- Retraits d'apps (limités par jour) ----
     // Ajouter ou remettre une app : illimité et sans pub.
     // En retirer une : pub obligatoire, et 2 fois par jour maximum.
+    // Pendant le blocage du réveil, aucun retrait n'est possible.
     fun removalsToday(ctx: Context): Int {
         val prefs = p(ctx)
         return if (prefs.getString("removal_day", "") == LocalDate.now().toString())
@@ -132,8 +140,10 @@ object Store {
         else 0
     }
 
-    fun removalsLeft(ctx: Context): Int =
-        (MAX_REMOVALS_PER_DAY - removalsToday(ctx)).coerceAtLeast(0)
+    fun removalsLeft(ctx: Context): Int {
+        if (isWakeBlockActive(ctx)) return 0
+        return (MAX_REMOVALS_PER_DAY - removalsToday(ctx)).coerceAtLeast(0)
+    }
 
     fun recordRemoval(ctx: Context) {
         val n = removalsToday(ctx) + 1
@@ -194,15 +204,12 @@ fun formatMinutes(min: Int): String =
 
 /** Messages des notifications : personnalisés avec le prénom et les projets. */
 object Messages {
-    /** Rappel simple du mode conscient. */
-    fun conscious(ctx: Context, minutes: Int, app: String): String {
+    /** Rappel après une longue session dans une app bloquée, pendant la pause journalière. */
+    fun sessionReminder(ctx: Context, minutes: Int, app: String, remainingMs: Long): String {
         val name = Store.getName(ctx)
         val p = if (name.isBlank()) "" else "$name, "
-        val msg = if (minutes < 10) {
-            "${p}tu es sur $app depuis $minutes minutes."
-        } else {
-            "${p}ça fait $minutes minutes que tu es sur $app. Le mode focus revient bientôt."
-        }
+        val msg = "${p}ça fait $minutes minutes que tu es sur $app : tu es en train de scroller. " +
+            "Il te reste ${formatDuration(remainingMs)} de temps libre aujourd'hui."
         return msg.replaceFirstChar { it.uppercase() }
     }
 
